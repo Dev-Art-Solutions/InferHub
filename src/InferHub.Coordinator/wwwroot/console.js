@@ -1178,7 +1178,7 @@
     }
     const meta = document.getElementById("jobs-meta");
     if (meta) {
-      meta.textContent = `${data.queued ?? 0} waiting · ${data.running ?? 0} running · ${data.finished ?? 0} finished, kept ${data.retentionSeconds ?? 0}s in memory`;
+      meta.textContent = `${data.queued ?? 0} waiting · ${data.running ?? 0} running · ${data.finished ?? 0} finished, kept ${data.retentionSeconds ?? 0}s ${data.persistence === "file" ? "on the hub's disk too (Jobs:Persistence=file), surviving a restart" : "in memory"}`;
     }
   };
 

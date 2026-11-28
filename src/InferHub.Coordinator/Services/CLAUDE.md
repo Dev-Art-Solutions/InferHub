@@ -362,3 +362,47 @@ four chats at once — HEAD ran **4** in the engine, `waited 0`; 155 ran **2**, 
 
 Tests: `SlotWaitTests.FourChatsAtOnceOverTwoSlotsSendTwoAndHoldTwo` (a registry whose first four reads wait for each other — red on 3.115:
 four sent), `WhereNobodyCountsSlotsNoRequestEvenPassesTheTurnstile`, `ANodeThatDeclaredNothingIsAlwaysFreeSoNobodyWaits`.
+
+### Phase 157 (a text job outlives its hub, and speaks OpenAI's shape)
+
+`TextJobArchive.cs` (`ITextJobArchive`, `NoTextJobArchive`, `FileTextJobArchive`, `ArchivedTextJob`), `Jobs:Persistence` +
+`Jobs:DataDirectory` in `TextJobs.cs`, `TextJob.Restore`/`ToArchive`/`Dialect`, and `JobEndpoints` mapped twice (`/api/jobs`,
+`/v1/jobs`). User-requested: jobs that survive a coordinator restart — the question 150 D3 said had not been asked.
+
+**D1 — rule 4's twelfth exception, `Jobs:Persistence=file`, off by default.** `none` writes, opens and lists nothing (the
+archive is `NoTextJobArchive` and the registry's checks are on `Enabled`), so 3.117's behaviour is the default exactly. Under
+`file`, `{id}.json` is the record and `{id}.answer.json` a succeeded job's answer (the Ollama-shaped result, rendered into a
+dialect only when read), a file per job for 56 D4's reason — `DELETE`, the sweep and the cap are each a `File.Delete`. Written on
+arrival, on each dispatch, and at the end; never per piece (a disk write per token is a dispatcher's latency). An unknown value
+fails startup. The image sets `Jobs__DataDirectory=/data/jobs`. **This reverses 150 D3's rejection, and on 56's terms**: the
+answer is content, so turning it on answers a retention question — kept `RetentionSeconds` and not one second longer.
+
+**D2 — the window and the cap are applied on load, before any route answers.** The registry reads the archive in its
+constructor (56 D2): a job past the window is deleted before it can be served, the newest `MaxJobs` are kept, a `.tmp` left by
+a crash and an answer with no record are deleted. A record that says `succeeded` with no answer beside it comes back
+`failed`/`answer_lost` (410), not as an empty answer. The answer is written before its record, so the disk never says
+"succeeded" ahead of the answer.
+
+**D3, load-bearing — the request is never written, so an interrupted job is never sent again.** `ArchivedTextJob` has no field
+a message, a prompt or a system text could occupy (25 D3: a field is an invitation). A job the restart caught `queued` or
+`running` comes back `failed`, code `hub_restarted`, 503 + `Retry-After: 1`, with a sentence telling the caller to submit it
+again — and is written back as that, so the next start reads a failed job. **Considered and rejected: keeping the request until
+the first piece, to resume a queued job** — it would be the first prompt on this hub's disk, and 47 D7 already says a job is
+sent once; what a caller loses is a resubmit, and it is told so.
+
+**D4 — a job speaks the dialect it was submitted in.** `"dialect": "openai"` on `/api/jobs`, or any route under `/v1/jobs`
+(where it is the default; the bearer guard already covers `/v1`, 21 D2): `request` is the body `/v1/chat/completions` or
+`/v1/completions` takes, `kind` is `chat.completions` or `completions` (or inferred from `messages`), translated once by
+`RequestTranslator` (rule 6 — the node sees Ollama's). `/result` answers with `ResponseTranslator`'s object, id
+`chatcmpl-<job id>`; while it runs, 202 with the text so far and `finish_reason: null`. Errors are OpenAI's envelope with
+`DispatchError`'s vocabulary. The status (`GET …/{id}`, events) is the same JSON on both prefixes, with `dialect` on it.
+**Rejected: OpenAI's Responses API with `background: true`** — a second request and answer model on this hub for one feature,
+when the chat-completion object is the one every OpenAI SDK already reads.
+
+**Not done, named:** solo mode still has no jobs; in a cluster (132) each hub keeps its own archive and a promoted standby
+answers 404 for the old primary's jobs (56 D5's line); no `postgres`.
+
+Tests: `TextJobArchiveTests` (Coordinator — a second registry over the same directory: the answer back, an interrupted job
+failed and never dispatched, the window and the cap on load, delete and sweep unlink, the prompt on no file, a lost answer,
+none creates nothing, the validator), `TextJobMeshTests` (Mesh — `/v1/jobs` over a real node in OpenAI's shape, a second hub
+reading the first one's answer).

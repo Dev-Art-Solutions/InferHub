@@ -23,8 +23,18 @@ public sealed class JobsOptions
     /// <summary>Unfinished jobs one client may have. Past it a submit is a 429.</summary>
     public int MaxActivePerClient { get; set; } = 16;
 
-    /// <summary>How long a finished job and its answer stay in memory. Nothing is ever written to disk.</summary>
+    /// <summary>How long a finished job and its answer are kept — in memory, and under <c>Persistence=file</c> on the disk too, applied again on load.</summary>
     public int RetentionSeconds { get; set; } = 600;
+
+    /// <summary>
+    /// Phase 157: <c>none</c> (default — nothing is written, a restart loses every job) or <c>file</c> (a job's record, and a
+    /// succeeded job's answer, survive a restart under <see cref="DataDirectory"/> for <see cref="RetentionSeconds"/>). The
+    /// request is never written: a job the restart interrupted comes back <c>failed</c> / <c>hub_restarted</c>.
+    /// </summary>
+    public string Persistence { get; set; } = TextJobPersistence.None;
+
+    /// <summary>Where <c>Persistence=file</c> keeps jobs. The image sets <c>/data/jobs</c>.</summary>
+    public string DataDirectory { get; set; } = FileTextJobArchive.DefaultDataDirectory;
 
     /// <summary>How long a job may wait for a fleet that answers 503 (full, a group reassembling, nobody sharing now) before it fails with that 503.</summary>
     public int QueueSeconds { get; set; } = 600;
@@ -52,6 +62,12 @@ public sealed class JobsOptionsValidator : IValidateOptions<JobsOptions>
         AtLeast(options.RetentionSeconds, 1, nameof(JobsOptions.RetentionSeconds));
         AtLeast(options.QueueSeconds, 0, nameof(JobsOptions.QueueSeconds));
         AtLeast(options.DeadlineSeconds, 1, nameof(JobsOptions.DeadlineSeconds));
+
+        // An unknown value must not quietly mean "none": the next restart would drop every job somebody meant to keep.
+        if (!TextJobPersistence.IsKnown(options.Persistence))
+        {
+            failures.Add($"{JobsOptions.SectionName}:{nameof(JobsOptions.Persistence)} must be 'none' or 'file' (got '{options.Persistence}').");
+        }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
@@ -98,7 +114,17 @@ public static class TextJobStatus
     public const string Failed = "failed";
     public const string Cancelled = "cancelled";
 
+    /// <summary>Phase 157: the code of a job a restart interrupted. It was not sent again — the hub never wrote down what was asked.</summary>
+    public const string HubRestarted = "hub_restarted";
+
     public static bool IsTerminal(string status) => status is Succeeded or Failed or Cancelled;
+}
+
+/// <summary>Phase 157: the shape a job is submitted in and answered in. The node always sees Ollama's (rule 6).</summary>
+public static class TextJobDialect
+{
+    public const string Ollama = "ollama";
+    public const string OpenAi = "openai";
 }
 
 public static class TextJobStage
@@ -127,20 +153,92 @@ public sealed class TextJob
     private string? terminalJson;
     private TaskCompletionSource<bool> changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DateTimeOffset? firstPieceAt;
+    private string? restoredAnswer;
 
-    internal TextJob(Guid id, string clientId, string kind, string model, DateTimeOffset now)
+    internal TextJob(Guid id, string clientId, string kind, string model, DateTimeOffset now, string dialect = TextJobDialect.Ollama)
     {
         Id = id;
         ClientId = clientId;
         Kind = kind;
         Model = model;
+        Dialect = dialect;
         CreatedAt = UpdatedAt = now;
+    }
+
+    /// <summary>
+    /// Phase 157: a job read back from the archive. A finished one is what it was; one the restart interrupted is
+    /// <c>failed</c> / <c>hub_restarted</c> and says why it was not sent again (157 D3).
+    /// </summary>
+    internal static TextJob Restore(ArchivedTextJob record, string? answerJson, DateTimeOffset now)
+    {
+        var job = new TextJob(record.Id, record.ClientId, record.Kind, record.Model, record.CreatedAt, record.Dialect ?? TextJobDialect.Ollama)
+        {
+            StartedAt = record.StartedAt,
+            NodeId = record.NodeId,
+            NodeName = record.NodeName,
+            ServedBy = record.ServedBy,
+            Attempts = record.Attempts,
+            Pieces = record.Pieces,
+            Tokens = record.Tokens,
+            TokensPerSecond = record.TokensPerSecond,
+            Stage = TextJobStage.Done,
+            UpdatedAt = record.CompletedAt ?? now
+        };
+
+        if (!TextJobStatus.IsTerminal(record.Status))
+        {
+            job.Status = TextJobStatus.Failed;
+            job.CompletedAt = now;
+            job.ErrorStatus = StatusCodes.Status503ServiceUnavailable;
+            job.ErrorCode = TextJobStatus.HubRestarted;
+            job.ErrorMessage = $"the hub restarted while this job was {record.Status}; it was not sent again, because the hub "
+                + "keeps no copy of a request — submit it again";
+            job.RetryAfterSeconds = 1;
+            return job;
+        }
+
+        job.Status = record.Status;
+        job.CompletedAt = record.CompletedAt ?? now;
+        job.ErrorStatus = record.ErrorStatus;
+        job.ErrorCode = record.ErrorCode;
+        job.ErrorMessage = record.ErrorMessage;
+        job.RetryAfterSeconds = record.RetryAfterSeconds;
+
+        if (record.Status == TextJobStatus.Succeeded)
+        {
+            if (answerJson is null)
+            {
+                // A record that says succeeded with no answer beside it: the answer is gone, and the job says so.
+                job.Status = TextJobStatus.Failed;
+                job.ErrorStatus = StatusCodes.Status410Gone;
+                job.ErrorCode = "answer_lost";
+                job.ErrorMessage = "the job finished, but its answer could not be read back from the hub's disk";
+            }
+            else
+            {
+                job.restoredAnswer = answerJson;
+            }
+        }
+
+        return job;
+    }
+
+    /// <summary>Phase 157: what the archive keeps of this job — names, counts, times, and never the request.</summary>
+    internal ArchivedTextJob ToArchive()
+    {
+        lock (gate)
+        {
+            return new ArchivedTextJob(
+                Id, ClientId, Kind, Dialect, Model, CreatedAt, StartedAt, CompletedAt, Status, NodeId, NodeName, ServedBy,
+                Attempts, Pieces, Tokens, TokensPerSecond, ErrorStatus, ErrorCode, ErrorMessage, RetryAfterSeconds);
+        }
     }
 
     public Guid Id { get; }
     public string ClientId { get; }
     public string Kind { get; }
     public string Model { get; }
+    public string Dialect { get; }
     public DateTimeOffset CreatedAt { get; }
 
     public string Status { get; private set; } = TextJobStatus.Queued;
@@ -410,6 +508,11 @@ public sealed class TextJob
     {
         lock (gate)
         {
+            if (restoredAnswer is not null)
+            {
+                return restoredAnswer;
+            }
+
             JsonObject root;
 
             try
@@ -464,8 +567,10 @@ public sealed record TextJobRefusal(int Status, string Message, int? RetryAfterS
 /// <summary>
 /// Phase 150: the hub's text jobs. A job is the streamed request <see cref="InferenceCore"/> already knows how to
 /// admit, route, queue, fail over and meter — run by the hub instead of by a held connection, with its status kept
-/// where a caller, the node and the hub can all update and read it. In memory only (rule 4): a hub restart loses
-/// every job, and a finished one goes after <see cref="JobsOptions.RetentionSeconds"/>.
+/// where a caller, the node and the hub can all update and read it. In memory by default (rule 4): a hub restart loses
+/// every job, and a finished one goes after <see cref="JobsOptions.RetentionSeconds"/>. Under <c>Jobs:Persistence=file</c>
+/// (157) the record and a succeeded job's answer are written too, and read back here, at construction, before any
+/// route can answer a 404 for a job that is about to load.
 /// </summary>
 public sealed class TextJobRegistry(
     IOptions<JobsOptions> options,
@@ -476,11 +581,89 @@ public sealed class TextJobRegistry(
     Metrics metrics,
     ILogger<TextJobRegistry> logger,
     ShardPeerPublisher? groups = null,
-    TimeProvider? time = null)
+    TimeProvider? time = null,
+    ITextJobArchive? archive = null)
 {
-    private readonly ConcurrentDictionary<Guid, TextJob> jobs = new();
+    private readonly ITextJobArchive store = archive ?? NoTextJobArchive.Instance;
     private readonly object admit = new();
     private readonly TimeProvider clock = time ?? TimeProvider.System;
+    private readonly ConcurrentDictionary<Guid, TextJob> jobs = Restore(archive ?? NoTextJobArchive.Instance, options.Value, time ?? TimeProvider.System, logger);
+
+    /// <summary><c>none</c> or <c>file</c>, as the console and <c>/api/admin/jobs</c> report it.</summary>
+    public string Persistence => store.Enabled ? TextJobPersistence.File : TextJobPersistence.None;
+
+    /// <summary>
+    /// 157 D2: the window is applied on load, before the first request — a hub that was down for a day never serves an
+    /// answer older than <see cref="JobsOptions.RetentionSeconds"/>, and its files go as it reads them. The cap is applied
+    /// again too. A job the restart interrupted is written back as what it now is, <c>failed</c> / <c>hub_restarted</c>.
+    /// </summary>
+    private static ConcurrentDictionary<Guid, TextJob> Restore(ITextJobArchive archive, JobsOptions settings, TimeProvider clock, ILogger logger)
+    {
+        var restored = new ConcurrentDictionary<Guid, TextJob>();
+
+        if (!archive.Enabled)
+        {
+            return restored;
+        }
+
+        var now = clock.GetUtcNow();
+        var cutoff = now.AddSeconds(-settings.RetentionSeconds);
+        int expired = 0, interrupted = 0;
+        var kept = new List<TextJob>();
+
+        foreach (var record in archive.Load())
+        {
+            if (TextJobStatus.IsTerminal(record.Status) && (record.CompletedAt ?? record.CreatedAt) < cutoff)
+            {
+                archive.Delete(record.Id);
+                expired++;
+                continue;
+            }
+
+            var answer = record.Status == TextJobStatus.Succeeded ? archive.ReadAnswer(record.Id) : null;
+            var job = TextJob.Restore(record, answer, now);
+
+            if (job.Status != record.Status)
+            {
+                archive.Save(job.ToArchive(), null);
+                interrupted += job.ErrorCode == TextJobStatus.HubRestarted ? 1 : 0;
+            }
+
+            kept.Add(job);
+        }
+
+        // The newest MaxJobs, as a full hub would have kept them.
+        foreach (var job in kept.OrderByDescending(j => j.CompletedAt ?? j.CreatedAt).Skip(settings.MaxJobs))
+        {
+            archive.Delete(job.Id);
+            expired++;
+        }
+
+        foreach (var job in kept.OrderByDescending(j => j.CompletedAt ?? j.CreatedAt).Take(settings.MaxJobs))
+        {
+            restored[job.Id] = job;
+        }
+
+        if (restored.Count + expired > 0)
+        {
+            logger.LogInformation(
+                "Read back {Kept} text job(s) from the archive ({Interrupted} interrupted by the restart and failed, not sent again); {Expired} past the window or the cap deleted",
+                restored.Count, interrupted, expired);
+        }
+
+        return restored;
+    }
+
+    /// <summary>Writes what the job is now, with its answer if it succeeded. A job no longer held is not written back.</summary>
+    private void Archive(TextJob job)
+    {
+        if (!store.Enabled || !jobs.ContainsKey(job.Id))
+        {
+            return;
+        }
+
+        store.Save(job.ToArchive(), job.Status == TextJobStatus.Succeeded ? job.ResultJson() : null);
+    }
 
     public JobsOptions Options => options.Value;
 
@@ -492,7 +675,8 @@ public sealed class TextJobRegistry(
         string rawJson,
         string model,
         string? conversationKey,
-        ProviderSteer steer)
+        ProviderSteer steer,
+        string dialect = TextJobDialect.Ollama)
     {
         var now = clock.GetUtcNow();
         TextJob job;
@@ -525,9 +709,12 @@ public sealed class TextJobRegistry(
                 Remove(oldest);
             }
 
-            job = new TextJob(Guid.NewGuid(), context.Client.Id, kind, model, now);
+            job = new TextJob(Guid.NewGuid(), context.Client.Id, kind, model, now, dialect);
             jobs[job.Id] = job;
         }
+
+        // Written on arrival, without the request (157 D3), so a restart before it ends still knows it existed.
+        Archive(job);
 
         // The kind, the model and the client — never the request (rule 7).
         logger.LogInformation("Accepted {Kind} job {JobId} ({Model}) for client {ClientId}", kind, job.Id, model, context.Client.Id);
@@ -577,6 +764,8 @@ public sealed class TextJobRegistry(
             return false;
         }
 
+        Archive(job);
+
         try
         {
             job.Cancellation.Cancel();
@@ -590,9 +779,14 @@ public sealed class TextJobRegistry(
 
     public void Remove(TextJob job)
     {
-        if (jobs.TryRemove(job.Id, out _) && !job.IsTerminal)
+        if (jobs.TryRemove(job.Id, out _))
         {
-            Cancel(job);
+            if (!job.IsTerminal)
+            {
+                Cancel(job);
+            }
+
+            store.Delete(job.Id);
         }
     }
 
@@ -602,9 +796,9 @@ public sealed class TextJobRegistry(
 
         foreach (var job in jobs.Values)
         {
-            if (job is { IsTerminal: true, CompletedAt: { } completed } && completed < cutoff)
+            if (job is { IsTerminal: true, CompletedAt: { } completed } && completed < cutoff && jobs.TryRemove(job.Id, out _))
             {
-                jobs.TryRemove(job.Id, out _);
+                store.Delete(job.Id);
             }
         }
     }
@@ -665,7 +859,13 @@ public sealed class TextJobRegistry(
                 CapabilityKinds.ForJobKind(job.Kind),
                 TimeSpan.FromSeconds(settings.DeadlineSeconds),
                 $"{JobsOptions.SectionName}:{nameof(JobsOptions.DeadlineSeconds)}"),
-            node => job.Dispatched(node, clock.GetUtcNow()),
+            node =>
+            {
+                job.Dispatched(node, clock.GetUtcNow());
+
+                // So a restart from here on says the job was running, and where.
+                Archive(job);
+            },
             progress => job.NodeReported(progress, clock.GetUtcNow()));
 
         using var inOrganisation = OrganisationScope.Enter(organisation);
@@ -756,6 +956,8 @@ public sealed class TextJobRegistry(
     {
         if (job.Finish(status, clock.GetUtcNow(), errorStatus, code, message, retryAfter))
         {
+            Archive(job);
+
             logger.LogInformation(
                 "{Kind} job {JobId} ({Model}) {Status} after {Seconds:F1} s on {Node}, {Pieces} piece(s)",
                 job.Kind, job.Id, job.Model, job.Status, (job.CompletedAt!.Value - job.CreatedAt).TotalSeconds,

@@ -240,6 +240,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 153 | [A long context kept on the card, in RAM and on disk](#a-long-context-kept-on-the-card-in-ram-and-on-disk-v3106) — `Serve:Context`: a llama.cpp model's context on the card, in RAM and in slot files on disk; 620k tokens restored in 5.5 s (done) | `v3.106.0` |
 | 154 | [Users, roles and MCP](#users-roles-and-mcp-v3107) — `Users:Enabled` for people and roles made at runtime, `Mcp:Enabled` for the coordinator as an MCP server with its own OAuth sign-in (done) | `v3.107.0` |
 | 155 | [A burst waits its turn](#a-burst-waits-its-turn-v3116) — with `Queue:SlotWaitSeconds` set, requests that arrive together take the slot wait's line too, so a node with two slots gets two of four and the hub holds the rest (done) | `v3.116.0` |
+| 157 | [A job kept across a restart, and asked in OpenAI's shape](#a-job-kept-across-a-restart-and-asked-in-openais-shape-v3118) — `Jobs:Persistence=file` keeps a finished answer through a hub restart; `/v1/jobs` submits and answers like `/v1/chat/completions` (done) | `v3.118.0` |
 | 156 | [A node with no language engine still offers its tools](#a-node-with-no-language-engine-still-offers-its-tools-v3117) — a `:tools` or `:diffusion` node with no Ollama tells the hub what its tools do, and the hub sends them work while the language engine is down (done) | `v3.117.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
@@ -1604,12 +1605,46 @@ What a job does differently from the blocking route:
   (`node_lost`); the caller decides whether to submit again.
 
 A job is its submitter's: another client's id is a `404`. The status holds names, counts and times —
-never the request or the answer. **Everything is in memory**: a finished job and its answer stay for
-`Jobs:RetentionSeconds` (ten minutes) or until deleted, nothing is written to disk, and a hub restart
-loses every job. `Jobs:Enabled=false` turns the routes off.
+never the request or the answer. **By default everything is in memory**: a finished job and its answer
+stay for `Jobs:RetentionSeconds` (ten minutes) or until deleted, nothing is written to disk, and a hub
+restart loses every job — unless `Jobs:Persistence=file` (v3.118, below). `Jobs:Enabled=false` turns the
+routes off.
 
-Not there yet: a solo node has no `/api/jobs`; `/v1` has no job routes; a retrieval header on a
-submit is refused rather than applied; in a cluster a job lives on the hub that accepted it.
+Not there yet: a solo node has no `/api/jobs`; a retrieval header on a submit is refused rather than
+applied; in a cluster a job lives on the hub that accepted it.
+
+#### A job kept across a restart, and asked in OpenAI's shape (v3.118+)
+
+`Jobs:Persistence=file` keeps each job's record, and a finished job's answer, under `Jobs:DataDirectory`
+(`/data/jobs` in the image). A hub that restarts reads them back before it answers anything, so a caller
+holding a job id still gets its answer:
+
+```json
+"Jobs": { "Persistence": "file", "DataDirectory": "/data/jobs", "RetentionSeconds": 600 }
+```
+
+- **The answer is kept for `RetentionSeconds` and not one second longer**, counted again on load: a hub
+  that was down for a day deletes yesterday's answers before it serves its first request. `DELETE` removes
+  the files at once.
+- **The request is never written.** A job the restart caught waiting or generating comes back `failed`
+  with code `hub_restarted` (503, `Retry-After: 1`) and a sentence telling the caller to submit it again;
+  it is not sent a second time, because the hub kept no copy of what was asked.
+- `none` (the default) writes nothing, as before. An unknown value stops the hub at startup.
+
+**OpenAI's shape.** The same jobs answer under `/v1/jobs`, where `request` is the body
+`/v1/chat/completions` (or `/v1/completions`) takes and the result is the object it returns:
+
+```http
+POST /v1/jobs
+{ "kind": "chat.completions", "request": { "model": "llama3", "messages": [ { "role": "user", "content": "…" } ] } }
+
+GET /v1/jobs/{id}/result
+200 { "object": "chat.completion", "id": "chatcmpl-<job id>", "choices": [ { "message": { "content": "…" }, "finish_reason": "stop" } ], … }
+```
+
+While it runs, `/result` is a `202` with the text so far and `finish_reason: null`; errors use OpenAI's
+error envelope. On `/api/jobs` the same thing is `"dialect": "openai"`. The node still sees Ollama's
+request, as it does for `/v1/chat/completions`.
 
 ### A long context kept on the card, in RAM and on disk (v3.106+)
 

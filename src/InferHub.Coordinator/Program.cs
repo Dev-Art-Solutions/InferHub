@@ -173,9 +173,16 @@ builder.Services.AddSingleton<InferHub.Shared.Images.IImageJobArchive>(sp =>
 builder.Services.AddSingleton<ImageJobRegistry>();
 builder.Services.AddHostedService<ImageJobSweeper>();
 
-// Phase 150: text jobs — a chat or a generate followed by id. In memory only.
+// Phase 150: text jobs — a chat or a generate followed by id. In memory, unless (157) Jobs:Persistence=file keeps the
+// record and a succeeded job's answer for the retention window — rule 4's twelfth exception; never the request.
 builder.Services.AddOptions<JobsOptions>().Bind(builder.Configuration.GetSection(JobsOptions.SectionName)).ValidateOnStart();
 builder.Services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<JobsOptions>, JobsOptionsValidator>();
+builder.Services.AddSingleton<ITextJobArchive>(sp =>
+    TextJobArchives.Create(
+        sp.GetRequiredService<IOptions<JobsOptions>>().Value,
+        (message, ex) => sp.GetRequiredService<ILoggerFactory>()
+            .CreateLogger("InferHub.Jobs.Archive")
+            .LogWarning(ex, "{Message}", message)));
 builder.Services.AddSingleton<TextJobRegistry>(sp => ActivatorUtilities.CreateInstance<TextJobRegistry>(sp, sp.GetRequiredService<ShardPeerPublisher>()));
 builder.Services.AddHostedService<TextJobSweeper>();
 builder.Services.AddSingleton<ThroughputTracker>();

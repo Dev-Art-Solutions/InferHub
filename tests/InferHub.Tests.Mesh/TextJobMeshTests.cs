@@ -146,6 +146,108 @@ public class TextJobMeshTests
         Assert.Equal(HttpStatusCode.NotFound, (await offHttp.GetAsync("/api/jobs")).StatusCode);
     }
 
+    [Fact]
+    public async Task AnOpenAiJobUnderV1IsSubmittedAndAnsweredInOpenAisShape()
+    {
+        await using var mesh = await StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(mesh.Url) };
+
+        var submitted = await http.PostAsync("/v1/jobs", Json(
+            """{"kind":"chat.completions","request":{"model":"llama3","messages":[{"role":"system","content":"be short"},{"role":"user","content":"hi"}],"max_tokens":16}}"""));
+        Assert.Equal(HttpStatusCode.Accepted, submitted.StatusCode);
+        var accepted = await submitted.Content.ReadFromJsonAsync<JsonElement>();
+        var id = accepted.GetProperty("id").GetGuid();
+        Assert.Equal("openai", accepted.GetProperty("dialect").GetString());
+        Assert.Equal($"/v1/jobs/{id}", submitted.Headers.Location!.OriginalString);
+
+        await mesh.WaitForAsync(() => mesh.Backend.Running == 1);
+
+        // Running: the text so far in OpenAI's object, with no reason to finish yet.
+        var early = await http.GetAsync($"/v1/jobs/{id}/result");
+        Assert.Equal(HttpStatusCode.Accepted, early.StatusCode);
+        var partial = await early.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, partial.GetProperty("choices")[0].GetProperty("finish_reason").ValueKind);
+
+        mesh.Backend.Release();
+        await mesh.WaitForAsync(() =>
+            http.GetFromJsonAsync<JsonElement>($"/v1/jobs/{id}").GetAwaiter().GetResult().GetProperty("status").GetString() == "succeeded");
+
+        // Either prefix reads it, and it answers in the shape it was submitted in.
+        foreach (var prefix in new[] { "/v1/jobs", "/api/jobs" })
+        {
+            var result = await http.GetAsync($"{prefix}/{id}/result");
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            var completion = await result.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("chat.completion", completion.GetProperty("object").GetString());
+            Assert.Equal("chatcmpl-" + id.ToString("N"), completion.GetProperty("id").GetString());
+            Assert.Equal("ok", completion.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+            Assert.Equal("llama3", completion.GetProperty("model").GetString());
+        }
+
+        // A missing job and a bad body in OpenAI's envelope, which an SDK reads.
+        var missing = await http.GetAsync($"/v1/jobs/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Equal("job_not_found", (await missing.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString());
+
+        var bad = await http.PostAsync("/v1/jobs", Json("""{"kind":"embeddings","request":{"model":"llama3"}}"""));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Equal("invalid_request_error", (await bad.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("type").GetString());
+
+        // And /api/jobs takes the same dialect by name.
+        var named = await http.PostAsync("/api/jobs", Json("""{"dialect":"openai","request":{"model":"llama3","prompt":"say ok"}}"""));
+        Assert.Equal(HttpStatusCode.Accepted, named.StatusCode);
+        Assert.Equal("generate", (await named.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("kind").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsync("/api/jobs", Json("""{"dialect":"anthropic","request":{"model":"llama3"}}"""))).StatusCode);
+
+        Assert.NotNull(mesh.Registry.FindConnectionIdByNodeId(ConcurrentJobsMeshTests.JobMesh.NodeId));
+    }
+
+    [Fact]
+    public async Task UnderPersistenceFileTheAnswerIsReadFromASecondHubOverTheSameDirectory()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "inferhub-jobs-mesh-" + Guid.NewGuid().ToString("N"));
+        var options = new JobsOptions { Persistence = TextJobPersistence.File, DataDirectory = directory };
+        Guid id;
+
+        try
+        {
+            await using (var first = await StartAsync(options))
+            {
+                using var http = new HttpClient { BaseAddress = new Uri(first.Url) };
+                var submitted = await http.PostAsync("/api/jobs", Json(Body));
+                id = (await submitted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+                await first.WaitForAsync(() => first.Backend.Running == 1);
+                first.Backend.Release();
+                await first.WaitForAsync(() => File.Exists(Path.Combine(directory, id.ToString("N") + ".answer.json"))
+                    && File.ReadAllText(Path.Combine(directory, id.ToString("N") + ".json")).Contains("succeeded"));
+            }
+
+            // A new hub process, as after a restart: the job is there before anybody asks for it.
+            await using var second = await StartAsync(options);
+            using var again = new HttpClient { BaseAddress = new Uri(second.Url) };
+
+            var result = await again.GetAsync($"/api/jobs/{id}/result");
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            Assert.Equal("ok", (await result.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetProperty("content").GetString());
+
+            var admin = await again.GetFromJsonAsync<JsonElement>("/api/admin/jobs");
+            Assert.Equal("file", admin.GetProperty("persistence").GetString());
+
+            Assert.Equal(HttpStatusCode.NoContent, (await again.DeleteAsync($"/api/jobs/{id}")).StatusCode);
+            Assert.Empty(Directory.GetFiles(directory));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
     private static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
 
     private static Task<ConcurrentJobsMeshTests.JobMesh> StartAsync(JobsOptions? options = null) =>
@@ -157,6 +259,7 @@ public class TextJobMeshTests
                 services.AddSingleton<IRequestQueue>(sp => TestUsage.Queue(sp.GetRequiredService<INodeRegistry>()));
                 services.AddSingleton<IProviderDispatcher, NoProvider>();
                 services.AddSingleton(Options.Create(options ?? new JobsOptions()));
+                services.AddSingleton<ITextJobArchive>(_ => TextJobArchives.Create(options ?? new JobsOptions()));
                 services.AddSingleton<TextJobRegistry>();
             },
             map: app => app.MapJobEndpoints());

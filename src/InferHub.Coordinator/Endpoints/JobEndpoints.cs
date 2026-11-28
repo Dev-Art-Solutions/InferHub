@@ -5,6 +5,7 @@ using InferHub.Coordinator.Auth;
 using InferHub.Coordinator.Services;
 using InferHub.Shared.Contracts;
 using InferHub.Shared.Ollama;
+using InferHub.Shared.OpenAi;
 
 namespace InferHub.Coordinator.Endpoints;
 
@@ -12,6 +13,8 @@ namespace InferHub.Coordinator.Endpoints;
 /// Phase 150: <c>/api/jobs</c> — a chat or a generate submitted as a job. Client-scoped like every route under the
 /// bearer guard: a job is found only by the client that submitted it, and somebody else's id is the same 404 as one
 /// that never existed (25 D4). <c>/api/admin/jobs</c> lists every job for an operator, without a request or an answer.
+/// Phase 157: a job may be submitted and answered in OpenAI's shape — <c>"dialect": "openai"</c> here, or the same
+/// routes under <c>/v1/jobs</c>, where it is the default. The node sees Ollama's either way (rule 6).
 /// </summary>
 public static class JobEndpoints
 {
@@ -20,16 +23,15 @@ public static class JobEndpoints
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    // The OpenAI DTOs carry their own property names; this is OpenAiEndpoints' setting, for the same records.
+    private static readonly JsonSerializerOptions OpenAiJson = new(JsonSerializerDefaults.Web);
+
     public static IEndpointRouteBuilder MapJobEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/jobs", SubmitAsync);
-        app.MapGet("/api/jobs", (HttpContext http, TextJobRegistry jobs) => Off(jobs) ?? Results.Json(
-            new { jobs = jobs.ForClient(ClientOf(http)).Select(j => Describe(j, jobs)).ToArray() }, JsonOptions));
-        app.MapGet("/api/jobs/{id:guid}", (Guid id, HttpContext http, TextJobRegistry jobs) =>
-            Off(jobs) ?? (jobs.Find(id, ClientOf(http)) is { } job ? Results.Json(Describe(job, jobs), JsonOptions) : NotFound(id)));
-        app.MapGet("/api/jobs/{id:guid}/result", Result);
-        app.MapGet("/api/jobs/{id:guid}/events", EventsAsync);
-        app.MapDelete("/api/jobs/{id:guid}", Delete);
+        Map(app, "/api/jobs", dialect: null);
+
+        // 157: the same jobs under the bearer guard's other prefix (21 D2), submitted and answered in OpenAI's shape.
+        Map(app, "/v1/jobs", TextJobDialect.OpenAi);
 
         app.MapGet("/api/admin/jobs", (TextJobRegistry jobs) =>
         {
@@ -42,6 +44,7 @@ public static class JobEndpoints
                 running,
                 finished,
                 retentionSeconds = jobs.Options.RetentionSeconds,
+                persistence = jobs.Persistence,
                 jobs = jobs.All().Select(j => Describe(j, jobs, withClient: true)).ToArray()
             }, JsonOptions);
         });
@@ -49,19 +52,53 @@ public static class JobEndpoints
         return app;
     }
 
+    private static void Map(IEndpointRouteBuilder app, string prefix, string? dialect)
+    {
+        app.MapPost(prefix, (HttpContext http, TextJobRegistry jobs, CancellationToken cancellationToken) =>
+            SubmitAsync(http, jobs, dialect, cancellationToken));
+        app.MapGet(prefix, (HttpContext http, TextJobRegistry jobs) => Off(jobs, dialect) ?? Results.Json(
+            new { jobs = jobs.ForClient(ClientOf(http)).Select(j => Describe(j, jobs)).ToArray() }, JsonOptions));
+        app.MapGet(prefix + "/{id:guid}", (Guid id, HttpContext http, TextJobRegistry jobs) =>
+            Off(jobs, dialect) ?? (jobs.Find(id, ClientOf(http)) is { } job ? Results.Json(Describe(job, jobs), JsonOptions) : NotFound(id, dialect)));
+        app.MapGet(prefix + "/{id:guid}/result", (Guid id, HttpContext http, TextJobRegistry jobs) => Result(id, http, jobs, dialect));
+        app.MapGet(prefix + "/{id:guid}/events", (Guid id, HttpContext http, TextJobRegistry jobs, CancellationToken cancellationToken) =>
+            EventsAsync(id, http, jobs, dialect, cancellationToken));
+        app.MapDelete(prefix + "/{id:guid}", (Guid id, HttpContext http, TextJobRegistry jobs) => Delete(id, http, jobs, dialect));
+    }
+
     private static string ClientOf(HttpContext http) => BearerApiKeyMiddleware.ClientOf(http).Id;
 
-    private static IResult? Off(TextJobRegistry jobs) => jobs.Enabled
+    private static IResult? Off(TextJobRegistry jobs, string? dialect) => jobs.Enabled
         ? null
-        : Error(StatusCodes.Status404NotFound, $"jobs are off on this hub ({JobsOptions.SectionName}:{nameof(JobsOptions.Enabled)})");
+        : Error(StatusCodes.Status404NotFound, $"jobs are off on this hub ({JobsOptions.SectionName}:{nameof(JobsOptions.Enabled)})", dialect);
 
-    private static IResult NotFound(Guid id) => Error(StatusCodes.Status404NotFound, $"job '{id}' not found");
+    private static IResult NotFound(Guid id, string? dialect) =>
+        Error(StatusCodes.Status404NotFound, $"job '{id}' not found", dialect, code: "job_not_found");
 
-    private static IResult Error(int status, string message) => Results.Json(new { error = message }, JsonOptions, statusCode: status);
-
-    private static async Task<IResult> SubmitAsync(HttpContext http, TextJobRegistry jobs, CancellationToken cancellationToken)
+    /// <summary>The route's error shape: <c>{"error": "…"}</c> on <c>/api</c>, OpenAI's envelope on <c>/v1</c> and for an OpenAI job.</summary>
+    private static IResult Error(int status, string message, string? dialect = null, string? code = null)
     {
-        if (Off(jobs) is { } off)
+        if (dialect != TextJobDialect.OpenAi)
+        {
+            return Results.Json(new { error = message }, JsonOptions, statusCode: status);
+        }
+
+        // The vocabulary OpenAiEndpoints.DispatchError speaks, so an SDK retries on the same answers.
+        var (type, typedCode) = status switch
+        {
+            StatusCodes.Status404NotFound => (OpenAiErrorTypes.NotFound, code ?? "model_not_found"),
+            StatusCodes.Status429TooManyRequests => (OpenAiErrorTypes.RateLimit, code ?? "rate_limit_exceeded"),
+            StatusCodes.Status402PaymentRequired => (OpenAiErrorTypes.RateLimit, code ?? "insufficient_quota"),
+            < 500 => (OpenAiErrorTypes.InvalidRequest, code),
+            _ => (OpenAiErrorTypes.ApiError, code)
+        };
+
+        return Results.Json(OpenAiErrorEnvelope.Create(message, type, typedCode, null), OpenAiJson, statusCode: status);
+    }
+
+    private static async Task<IResult> SubmitAsync(HttpContext http, TextJobRegistry jobs, string? routeDialect, CancellationToken cancellationToken)
+    {
+        if (Off(jobs, routeDialect) is { } off)
         {
             return off;
         }
@@ -71,7 +108,7 @@ public static class JobEndpoints
         if (http.Request.Headers.ContainsKey(InferenceEndpoints.RetrieveHeader))
         {
             return Error(StatusCodes.Status400BadRequest,
-                $"{InferenceEndpoints.RetrieveHeader} is not applied to a job; send the request to /api/chat or /api/generate");
+                $"{InferenceEndpoints.RetrieveHeader} is not applied to a job; send the request to /api/chat or /api/generate", routeDialect);
         }
 
         JsonObject? body;
@@ -85,26 +122,70 @@ public static class JobEndpoints
             body = null;
         }
 
+        var dialect = routeDialect;
+
+        if ((body?["dialect"] as JsonValue)?.TryGetValue<string>(out var asked) == true)
+        {
+            dialect = asked.Trim().ToLowerInvariant();
+
+            if (dialect is not (TextJobDialect.Ollama or TextJobDialect.OpenAi))
+            {
+                return Error(StatusCodes.Status400BadRequest, $"dialect '{asked}' is not one a job speaks; it is 'ollama' or 'openai'", routeDialect);
+            }
+        }
+
+        dialect ??= TextJobDialect.Ollama;
+        var openAi = dialect == TextJobDialect.OpenAi;
+
         if (body?["request"] is not JsonObject request)
         {
-            return Error(StatusCodes.Status400BadRequest,
-                "the body is {\"kind\": \"chat\" | \"generate\", \"request\": { ... }} — request is the body /api/chat or /api/generate takes");
+            return Error(StatusCodes.Status400BadRequest, openAi
+                ? "the body is {\"kind\": \"chat.completions\" | \"completions\", \"request\": { ... }} — request is the body /v1/chat/completions or /v1/completions takes"
+                : "the body is {\"kind\": \"chat\" | \"generate\", \"request\": { ... }} — request is the body /api/chat or /api/generate takes", dialect);
         }
 
         var kind = (body["kind"] as JsonValue)?.TryGetValue<string>(out var named) == true
-            ? named.Trim().ToLowerInvariant()
+            ? named.Trim().ToLowerInvariant() switch
+            {
+                "chat.completions" or "chat.completion" => "chat",
+                "completions" or "completion" => "generate",
+                var other => other
+            }
             : request["messages"] is not null ? "chat" : "generate";
 
         if (kind is not ("chat" or "generate"))
         {
-            return Error(StatusCodes.Status400BadRequest, $"kind '{kind}' is not a job; a job is 'chat' or 'generate'");
+            return Error(StatusCodes.Status400BadRequest, openAi
+                ? $"kind '{kind}' is not a job; a job is 'chat.completions' or 'completions'"
+                : $"kind '{kind}' is not a job; a job is 'chat' or 'generate'", dialect);
         }
 
         var model = (request["model"] as JsonValue)?.TryGetValue<string>(out var name) == true ? name : null;
 
         if (string.IsNullOrWhiteSpace(model))
         {
-            return Error(StatusCodes.Status400BadRequest, "request.model is required");
+            return Error(StatusCodes.Status400BadRequest, "request.model is required", dialect, code: "model_required");
+        }
+
+        if (openAi)
+        {
+            // The translation /v1/chat/completions and /v1/completions make, once, at the edge (rule 6, 22 D3).
+            try
+            {
+                var translated = kind == "chat"
+                    ? RequestTranslator.ToOllamaChat(request.Deserialize<ChatCompletionRequest>(OpenAiJson)!)
+                    : RequestTranslator.ToOllamaGenerate(request.Deserialize<CompletionRequest>(OpenAiJson)!);
+                request = JsonNode.Parse(translated) as JsonObject ?? [];
+            }
+            catch (OpenAiRequestException ex)
+            {
+                return Error(ex.StatusCode, ex.Message, dialect, ex.Code);
+            }
+            catch (JsonException ex)
+            {
+                return Error(StatusCodes.Status400BadRequest,
+                    $"request is not a {(kind == "chat" ? "chat completion" : "completion")} request: {ex.Message}", dialect);
+            }
         }
 
         // A job is always read piece by piece: that is what its progress is counted from.
@@ -122,7 +203,7 @@ public static class JobEndpoints
             }
             catch (JsonException ex)
             {
-                return Error(StatusCodes.Status400BadRequest, $"request is not a chat request: {ex.Message}");
+                return Error(StatusCodes.Status400BadRequest, $"request is not a chat request: {ex.Message}", dialect);
             }
         }
 
@@ -130,7 +211,7 @@ public static class JobEndpoints
         AuditScope.Asked(model, CapabilityKinds.ForJobKind(kind));
 
         var (job, refusal) = jobs.Submit(
-            InferenceCore.ClientContext.From(http), kind, rawJson, model, conversation, ProviderSteer.From(http.Request));
+            InferenceCore.ClientContext.From(http), kind, rawJson, model, conversation, ProviderSteer.From(http.Request), dialect);
 
         if (refusal is not null)
         {
@@ -139,30 +220,33 @@ public static class JobEndpoints
                 http.Response.Headers.RetryAfter = retry.ToString();
             }
 
-            return Error(refusal.Status, refusal.Message);
+            return Error(refusal.Status, refusal.Message, dialect);
         }
 
-        http.Response.Headers.Location = $"/api/jobs/{job!.Id}";
+        http.Response.Headers.Location = $"{(routeDialect == TextJobDialect.OpenAi ? "/v1/jobs" : "/api/jobs")}/{job!.Id}";
         return Results.Json(Describe(job, jobs), JsonOptions, statusCode: StatusCodes.Status202Accepted);
     }
 
-    private static IResult Result(Guid id, HttpContext http, TextJobRegistry jobs)
+    private static IResult Result(Guid id, HttpContext http, TextJobRegistry jobs, string? routeDialect)
     {
-        if (Off(jobs) is { } off)
+        if (Off(jobs, routeDialect) is { } off)
         {
             return off;
         }
 
         if (jobs.Find(id, ClientOf(http)) is not { } job)
         {
-            return NotFound(id);
+            return NotFound(id, routeDialect);
         }
+
+        // A job answers in the shape it was submitted in, whichever prefix asks.
+        var dialect = job.Dialect;
 
         switch (job.Status)
         {
             case TextJobStatus.Succeeded:
                 http.Response.Headers[InferenceCore.ServedByHeader] = job.ServedBy ?? InferenceCore.ServedByNode;
-                return Results.Text(job.ResultJson(), "application/json");
+                return Answer(job, StatusCodes.Status200OK);
 
             case TextJobStatus.Failed:
                 if (job.RetryAfterSeconds is { } retry)
@@ -170,32 +254,65 @@ public static class JobEndpoints
                     http.Response.Headers.RetryAfter = retry.ToString();
                 }
 
-                return Error(job.ErrorStatus ?? StatusCodes.Status502BadGateway, job.ErrorMessage ?? "the job failed");
+                return Error(job.ErrorStatus ?? StatusCodes.Status502BadGateway, job.ErrorMessage ?? "the job failed", dialect, job.ErrorCode);
 
             case TextJobStatus.Cancelled:
-                return Error(StatusCodes.Status409Conflict, "the job was cancelled");
+                return Error(StatusCodes.Status409Conflict, "the job was cancelled", dialect, "cancelled");
 
             default:
                 // What has arrived so far, done: false — so a caller who reconnects reads the answer up to now.
-                return Results.Text(job.ResultJson(), "application/json", statusCode: StatusCodes.Status202Accepted);
+                return Answer(job, StatusCodes.Status202Accepted);
         }
     }
 
-    private static IResult Delete(Guid id, HttpContext http, TextJobRegistry jobs)
+    /// <summary>
+    /// The answer in the job's dialect. OpenAI's is the object <c>/v1/chat/completions</c> or <c>/v1/completions</c>
+    /// returns, with the job's id in it; while the job runs it has the text so far and no <c>finish_reason</c>.
+    /// </summary>
+    private static IResult Answer(TextJob job, int status)
     {
-        if (Off(jobs) is { } off)
+        var ollama = job.ResultJson();
+
+        if (job.Dialect != TextJobDialect.OpenAi)
+        {
+            return Results.Text(ollama, "application/json", statusCode: status);
+        }
+
+        var created = job.CreatedAt.ToUnixTimeSeconds();
+        var node = job.Kind == "chat"
+            ? JsonSerializer.SerializeToNode(
+                ResponseTranslator.ToChatCompletion(
+                    ResponseTranslator.ParseChat(ollama) ?? new ChatResponse(), "chatcmpl-" + job.Id.ToString("N"), created, job.Model),
+                OpenAiJson)
+            : JsonSerializer.SerializeToNode(
+                ResponseTranslator.ToCompletion(
+                    ResponseTranslator.ParseGenerate(ollama) ?? new GenerateResponse(), "cmpl-" + job.Id.ToString("N"), created, job.Model),
+                OpenAiJson);
+
+        if (status != StatusCodes.Status200OK && node?["choices"] is JsonArray { Count: > 0 } choices && choices[0] is JsonObject first)
+        {
+            first["finish_reason"] = null;
+        }
+
+        return Results.Text(node?.ToJsonString(OpenAiJson) ?? "{}", "application/json", statusCode: status);
+    }
+
+    private static IResult Delete(Guid id, HttpContext http, TextJobRegistry jobs, string? dialect)
+    {
+        if (Off(jobs, dialect) is { } off)
         {
             return off;
         }
 
         if (jobs.Find(id, ClientOf(http)) is not { } job)
         {
-            return NotFound(id);
+            return NotFound(id, dialect);
         }
 
         if (job.IsTerminal)
         {
-            // Finished: the caller is done with it, and the answer goes now rather than at the retention window.
+            // Finished: the caller is done with it, and the answer goes now rather than at the retention window — from
+            // the disk too, under Jobs:Persistence=file (157).
             jobs.Remove(job);
             return Results.NoContent();
         }
@@ -205,9 +322,9 @@ public static class JobEndpoints
     }
 
     /// <summary>Server-sent events: the job's status each time it changes (twice a second at most), ending with the terminal one.</summary>
-    private static async Task EventsAsync(Guid id, HttpContext http, TextJobRegistry jobs, CancellationToken cancellationToken)
+    private static async Task EventsAsync(Guid id, HttpContext http, TextJobRegistry jobs, string? dialect, CancellationToken cancellationToken)
     {
-        if (Off(jobs) is { } off)
+        if (Off(jobs, dialect) is { } off)
         {
             await off.ExecuteAsync(http);
             return;
@@ -215,7 +332,7 @@ public static class JobEndpoints
 
         if (jobs.Find(id, ClientOf(http)) is not { } job)
         {
-            await NotFound(id).ExecuteAsync(http);
+            await NotFound(id, dialect).ExecuteAsync(http);
             return;
         }
 
@@ -267,6 +384,7 @@ public static class JobEndpoints
         id = job.Id,
         client = withClient ? job.ClientId : null,
         kind = job.Kind,
+        dialect = job.Dialect,
         model = job.Model,
         status = job.Status,
         stage = job.Stage,
