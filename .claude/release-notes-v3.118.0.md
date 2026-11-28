@@ -35,6 +35,13 @@ A coordinator and a node built from source, the node on this machine's Ollama wi
   and was not dispatched again. The prompt was in none of the files. `DELETE` of the finished job left only the other
   job's record.
 
+## Checked on the published image
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.118.0` (revision `50afdb4`) on a named volume at `/data`, with
+`Jobs__Persistence=file` and API keys, a node from the release build beside it on `smollm:135m`: a `/v1/jobs` chat
+finished, `/data/jobs` held its two files owned by `app`, and after `docker restart` the same `chat.completion` came back
+(200) and `/api/admin/jobs` said `persistence: file`. `DELETE` left `/data/jobs` empty.
+
 ## Tests
 
 - `TextJobArchiveTests` (new, Coordinator): a second registry over the same directory reads the answer back; an
