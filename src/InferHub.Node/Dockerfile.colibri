@@ -54,9 +54,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS colibri
 ARG COLIBRI_VERSION
 ARG COLIBRI_SHA256=aef2c1e7d5cbad3d27cc90d8432775acdc315ec51f6d7a67a2f13a936f9978ce
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
- && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/docker/install-ubuntu-packages.sh,target=/tmp/install-ubuntu-packages.sh \
+    sh /tmp/install-ubuntu-packages.sh ca-certificates curl
 
 WORKDIR /tmp/colibri
 RUN curl -fsSL --retry 5 --retry-all-errors -o colibri.tar.gz \
@@ -71,9 +70,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 # python3: the launcher and the gateway (stdlib only). libgomp1: the engines are built with OpenMP
 # and the aspnet base does not carry it — without it every engine binary fails to load, and the
 # gateway reports that as a model that never became ready.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv libgomp1 \
- && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/docker/install-ubuntu-packages.sh,target=/tmp/install-ubuntu-packages.sh \
+    sh /tmp/install-ubuntu-packages.sh python3 python3-venv libgomp1
 
 # Phase 98: colibri's converters (`coli convert`, which the node runs when the hub links a safetensors
 # checkpoint). colibri looks for them in /opt/colibri/mio_env first. CPU torch, pinned; built HERE, in

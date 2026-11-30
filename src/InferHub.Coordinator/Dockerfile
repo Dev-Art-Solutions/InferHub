@@ -24,9 +24,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
 # curl is here only so HEALTHCHECK has something to call; the runtime image ships without it.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends curl \
- && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=deploy/docker/install-ubuntu-packages.sh,target=/tmp/install-ubuntu-packages.sh \
+    sh /tmp/install-ubuntu-packages.sh curl
 
 COPY --from=build /app .
 

@@ -26,6 +26,8 @@ jobs:
       packages: write
 
     strategy:
+      # An unavailable dependency for a specialized image must not cancel the other releases.
+      fail-fast: false
       matrix:
         image:
           - name: inferhub-coordinator

@@ -109,14 +109,14 @@ COPY --from=build /app .
 # ---------------------------------------------------------------------------------------------
 COPY python/requirements-diffusion.txt /tmp/requirements-diffusion.txt
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv curl ca-certificates bubblewrap \
+RUN --mount=type=bind,source=deploy/docker/install-ubuntu-packages.sh,target=/tmp/install-ubuntu-packages.sh \
+    sh /tmp/install-ubuntu-packages.sh python3 python3-venv curl ca-certificates bubblewrap \
  && python3 -m venv /opt/inferhub/venv \
  && /opt/inferhub/venv/bin/pip install --no-cache-dir --upgrade pip \
  && /opt/inferhub/venv/bin/pip install --no-cache-dir -r /tmp/requirements-diffusion.txt \
  && apt-get purge -y python3-venv \
  && apt-get autoremove -y \
- && rm -rf /tmp/requirements-diffusion.txt /var/lib/apt/lists/*
+ && rm -rf /tmp/requirements-diffusion.txt
 
 COPY python/inferhub_worker/ /opt/inferhub/inferhub_worker/
 COPY python/tools/diffusion_worker.py /opt/inferhub/tools/
