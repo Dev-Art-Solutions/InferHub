@@ -357,10 +357,13 @@ public class ConcurrentJobsMeshTests
     {
         private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int running;
+        private int started;
         private int mostAtOnce;
         private int cancelled;
 
         public int Running => Volatile.Read(ref running);
+
+        public int Started => Volatile.Read(ref started);
 
         public int MostAtOnce => Volatile.Read(ref mostAtOnce);
 
@@ -383,6 +386,7 @@ public class ConcurrentJobsMeshTests
 
         public async Task<string> ChatAsync(string requestJson, CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref started);
             var now = Interlocked.Increment(ref running);
             InterlockedMax(ref mostAtOnce, now);
 

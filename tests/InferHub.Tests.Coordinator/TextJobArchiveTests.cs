@@ -19,6 +19,7 @@ public class TextJobArchiveTests
 {
     private const string Prompt = "a prompt nobody may write down";
     private const string Chat = """{"model":"llama3","messages":[{"role":"user","content":"a prompt nobody may write down"}],"stream":true}""";
+    private static readonly TextJobIdempotency Submission = new("key-hash", "request-hash");
 
     [Fact]
     public async Task ASucceededJobAndItsAnswerAreThereAfterARestart()
@@ -57,19 +58,21 @@ public class TextJobArchiveTests
     {
         using var directory = new ToolWorkerFixture.TempDirectory("inferhub-jobs");
         var before = new Harness(directory.Path);
-        var running = before.Submit();
+        var running = before.Submit(Submission);
         await WaitForAsync(() => before.Dispatcher.Dispatches == 1);
         before.Dispatcher.Stream.TryWrite(Piece(running, """{"message":{"role":"assistant","content":"half an answer"},"done":false}"""));
         await WaitForAsync(() => running.Pieces == 1);
 
         var after = new Harness(directory.Path);
-        var back = after.Jobs.Find(running.Id, ResolvedClient.Anonymous.Id)!;
+        var back = after.Submit(Submission);
 
+        Assert.Equal(running.Id, back.Id);
         Assert.Equal(TextJobStatus.Failed, back.Status);
         Assert.Equal(TextJobStatus.HubRestarted, back.ErrorCode);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, back.ErrorStatus);
         Assert.Contains("not sent again", back.ErrorMessage);
         Assert.Contains("while this job was running", back.ErrorMessage);
+        Assert.Contains("new Idempotency-Key", back.ErrorMessage);
         Assert.Equal("node-a", back.NodeId);
         Assert.NotNull(back.CompletedAt);
         Assert.DoesNotContain("half an answer", back.ResultJson());
@@ -82,6 +85,26 @@ public class TextJobArchiveTests
         var third = new Harness(directory.Path);
         Assert.Equal(TextJobStatus.HubRestarted, third.Jobs.Find(running.Id, ResolvedClient.Anonymous.Id)!.ErrorCode);
         Assert.Empty(Directory.GetFiles(directory.Path, "*.answer.json"));
+    }
+
+    [Fact]
+    public async Task AJobKeyIsClientScopedAndCanBeReusedAfterRetention()
+    {
+        var clock = new MovableClock();
+        var harness = new Harness(null, new JobsOptions { RetentionSeconds = 1 }, clock);
+        var first = harness.Submit(Submission);
+        var otherClient = ResolvedClient.Anonymous with { Id = "other" };
+        var other = harness.Submit(Submission, otherClient);
+        Assert.NotEqual(first.Id, other.Id);
+        Assert.Equal(other.Id, harness.Submit(Submission, otherClient).Id);
+
+        await WaitForAsync(() => harness.Dispatcher.Dispatches == 2);
+        harness.Jobs.Cancel(first);
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.NotEqual(first.Id, harness.Submit(Submission).Id);
+        Assert.Null(harness.Jobs.Find(first.Id, ResolvedClient.Anonymous.Id));
+        harness.Jobs.Cancel(other);
     }
 
     [Fact]
@@ -294,8 +317,9 @@ public class TextJobArchiveTests
 
         public TextJobRegistry Jobs { get; }
 
-        public TextJob Submit() => Jobs.Submit(
-            TestUsage.Context(Registry, queueOptions: queue), "chat", Chat, "llama3", conversationKey: null, default).Job!;
+        public TextJob Submit(TextJobIdempotency? idempotency = null, ResolvedClient? client = null) => Jobs.Submit(
+            TestUsage.Context(Registry, client, queueOptions: queue), "chat", Chat, "llama3", conversationKey: null, default,
+            idempotency: idempotency).Job!;
 
         /// <summary>One job to its answer, on a channel of its own.</summary>
         public async Task<TextJob> SucceedAsync()

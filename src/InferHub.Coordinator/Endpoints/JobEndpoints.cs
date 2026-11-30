@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -167,6 +169,23 @@ public static class JobEndpoints
             return Error(StatusCodes.Status400BadRequest, "request.model is required", dialect, code: "model_required");
         }
 
+        string? idempotencyKey = null;
+        string? submittedBody = null;
+
+        if (http.Request.Headers.TryGetValue("Idempotency-Key", out var keys))
+        {
+            idempotencyKey = keys.Count == 1 ? keys[0] : null;
+
+            if (idempotencyKey is not { Length: > 0 and <= 128 } ||
+                idempotencyKey.Any(c => c is < '!' or > '~' or ','))
+            {
+                return Error(StatusCodes.Status400BadRequest, "Idempotency-Key must be one value of 1–128 visible ASCII characters without a comma",
+                    dialect, code: "invalid_idempotency_key");
+            }
+
+            submittedBody = body.ToJsonString();
+        }
+
         if (openAi)
         {
             // The translation /v1/chat/completions and /v1/completions make, once, at the edge (rule 6, 22 D3).
@@ -210,8 +229,30 @@ public static class JobEndpoints
         // The submit's line on the audit trail names the model; the node is not on it (125 D2 — it is chosen later).
         AuditScope.Asked(model, CapabilityKinds.ForJobKind(kind));
 
+        var context = InferenceCore.ClientContext.From(http);
+        var steer = ProviderSteer.From(http.Request);
+        TextJobIdempotency? idempotency = null;
+
+        if (idempotencyKey is not null)
+        {
+            var secret = Encoding.UTF8.GetBytes(idempotencyKey);
+            var requestIdentity = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                RouteDialect = routeDialect,
+                Body = submittedBody,
+                Conversation = conversation,
+                steer.ProviderId,
+                steer.NodeOnly,
+                Priority = http.Request.Headers[PriorityGate.Header].ToString(),
+                context.CommunityAccepted
+            });
+            idempotency = new TextJobIdempotency(
+                Convert.ToHexString(SHA256.HashData(secret)),
+                Convert.ToHexString(HMACSHA256.HashData(secret, requestIdentity)));
+        }
+
         var (job, refusal) = jobs.Submit(
-            InferenceCore.ClientContext.From(http), kind, rawJson, model, conversation, ProviderSteer.From(http.Request), dialect);
+            context, kind, rawJson, model, conversation, steer, dialect, idempotency);
 
         if (refusal is not null)
         {
@@ -220,7 +261,7 @@ public static class JobEndpoints
                 http.Response.Headers.RetryAfter = retry.ToString();
             }
 
-            return Error(refusal.Status, refusal.Message, dialect);
+            return Error(refusal.Status, refusal.Message, dialect, refusal.Code);
         }
 
         http.Response.Headers.Location = $"{(routeDialect == TextJobDialect.OpenAi ? "/v1/jobs" : "/api/jobs")}/{job!.Id}";

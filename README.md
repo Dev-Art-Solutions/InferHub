@@ -242,6 +242,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 155 | [A burst waits its turn](#a-burst-waits-its-turn-v3116) — with `Queue:SlotWaitSeconds` set, requests that arrive together take the slot wait's line too, so a node with two slots gets two of four and the hub holds the rest (done) | `v3.116.0` |
 | 157 | [A job kept across a restart, and asked in OpenAI's shape](#a-job-kept-across-a-restart-and-asked-in-openais-shape-v3118) — `Jobs:Persistence=file` keeps a finished answer through a hub restart; `/v1/jobs` submits and answers like `/v1/chat/completions` (done) | `v3.118.0` |
 | 156 | [A node with no language engine still offers its tools](#a-node-with-no-language-engine-still-offers-its-tools-v3117) — a `:tools` or `:diffusion` node with no Ollama tells the hub what its tools do, and the hub sends them work while the language engine is down (done) | `v3.117.0` |
+| 158 | [Retry a text job without starting another](#retry-a-text-job-without-starting-another-v3119) — `Idempotency-Key` gives a repeated submit the original job ID on either text job endpoint (done) | `v3.119.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1645,6 +1646,33 @@ GET /v1/jobs/{id}/result
 While it runs, `/result` is a `202` with the text so far and `finish_reason: null`; errors use OpenAI's
 error envelope. On `/api/jobs` the same thing is `"dialect": "openai"`. The node still sees Ollama's
 request, as it does for `/v1/chat/completions`.
+
+#### Retry a text job without starting another (v3.119+)
+
+Send an optional `Idempotency-Key` on `POST /v1/jobs` or `POST /api/jobs`. Generate a random UUID
+once for each logical job and reuse it if the submit times out or its response is lost:
+
+```http
+POST /v1/jobs
+Content-Type: application/json
+Idempotency-Key: 39514188-76b7-4cc7-a291-bc9d87dfe4c9
+
+{"request":{"model":"llama3","messages":[{"role":"user","content":"Summarize these notes."}]}}
+```
+
+For the same client, endpoint, JSON payload and routing options, the hub returns `202 Accepted`
+with the original job ID, the same `Location` and the current status. This applies to simultaneous
+submissions and finished jobs. Keep the JSON property order and routing headers the same on a retry.
+A different valid request with the same key returns `409 Conflict` (`idempotency_key_conflict` in
+the OpenAI error envelope). A key must be a single value of 1–128 printable ASCII characters,
+excluding spaces and commas. An omitted key starts a new job on each accepted submit.
+
+The key is scoped to the submitting client on one coordinator and is held while the job is retained.
+Deleting or evicting the job, or reaching `Jobs:RetentionSeconds` after it finishes, allows the key
+to be used again. Send retries to the same coordinator in clustered deployments.
+`Jobs:Persistence=file` restores the association after restart from digests of the key and request.
+An interrupted job still reports `hub_restarted`. To start a new execution after that failure,
+submit with a fresh key.
 
 ### A long context kept on the card, in RAM and on disk (v3.106+)
 

@@ -203,10 +203,52 @@ public class TextJobMeshTests
     }
 
     [Fact]
+    public async Task ConcurrentRetriesReturnOneJobAndStartTheBackendOnce()
+    {
+        await using var mesh = await StartAsync(new JobsOptions { MaxActivePerClient = 1 });
+        using var http = new HttpClient { BaseAddress = new Uri(mesh.Url) };
+        const string path = "/v1/jobs";
+        var key = Guid.NewGuid().ToString();
+
+        var submissions = await Task.WhenAll(PostJobAsync(http, path, key), PostJobAsync(http, path, key));
+        using var first = submissions[0];
+        using var second = submissions[1];
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
+        Assert.Equal(first.Headers.Location, second.Headers.Location);
+        var id = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(id, (await second.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
+        Assert.Equal($"/v1/jobs/{id}", first.Headers.Location!.OriginalString);
+
+        using var different = await PostJobAsync(http, path, key, Body.Replace("\"hi\"", "\"hello\""));
+        Assert.Equal(HttpStatusCode.Conflict, different.StatusCode);
+        Assert.Equal("idempotency_key_conflict",
+            (await different.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString());
+        using var otherRoute = await PostJobAsync(http, "/api/jobs", key);
+        Assert.Equal(HttpStatusCode.Conflict, otherRoute.StatusCode);
+        using var otherProvider = await PostJobAsync(http, path, key, provider: "node");
+        Assert.Equal(HttpStatusCode.Conflict, otherProvider.StatusCode);
+        foreach (var invalidKey in new[] { "", "comma,separated", "two words", new string('a', 129) })
+        {
+            using var invalid = await PostJobAsync(http, path, invalidKey);
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        }
+
+        await mesh.WaitForAsync(() => mesh.Backend.Running == 1);
+        mesh.Backend.Release();
+        Assert.Contains("succeeded", await http.GetStringAsync($"/v1/jobs/{id}/events"));
+        using var completed = await PostJobAsync(http, path, key);
+        Assert.Equal(first.Headers.Location, completed.Headers.Location);
+        Assert.Single((await http.GetFromJsonAsync<JsonElement>(path)).GetProperty("jobs").EnumerateArray());
+        Assert.Equal(1, mesh.Backend.Started);
+    }
+
+    [Fact]
     public async Task UnderPersistenceFileTheAnswerIsReadFromASecondHubOverTheSameDirectory()
     {
         var directory = Path.Combine(Path.GetTempPath(), "inferhub-jobs-mesh-" + Guid.NewGuid().ToString("N"));
         var options = new JobsOptions { Persistence = TextJobPersistence.File, DataDirectory = directory };
+        var key = Guid.NewGuid().ToString();
         Guid id;
 
         try
@@ -214,17 +256,25 @@ public class TextJobMeshTests
             await using (var first = await StartAsync(options))
             {
                 using var http = new HttpClient { BaseAddress = new Uri(first.Url) };
-                var submitted = await http.PostAsync("/api/jobs", Json(Body));
+                using var submitted = await PostJobAsync(http, "/api/jobs", key);
                 id = (await submitted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
                 await first.WaitForAsync(() => first.Backend.Running == 1);
                 first.Backend.Release();
                 await first.WaitForAsync(() => File.Exists(Path.Combine(directory, id.ToString("N") + ".answer.json"))
                     && File.ReadAllText(Path.Combine(directory, id.ToString("N") + ".json")).Contains("succeeded"));
+                var record = File.ReadAllText(Path.Combine(directory, id.ToString("N") + ".json"));
+                Assert.DoesNotContain(key, record);
+                Assert.DoesNotContain("\"hi\"", record);
             }
 
             // A new hub process, as after a restart: the job is there before anybody asks for it.
             await using var second = await StartAsync(options);
             using var again = new HttpClient { BaseAddress = new Uri(second.Url) };
+
+            using var replay = await PostJobAsync(again, "/api/jobs", key);
+            Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+            Assert.Equal($"/api/jobs/{id}", replay.Headers.Location!.OriginalString);
+            Assert.Equal(0, second.Backend.Started);
 
             var result = await again.GetAsync($"/api/jobs/{id}/result");
             Assert.Equal(HttpStatusCode.OK, result.StatusCode);
@@ -235,6 +285,9 @@ public class TextJobMeshTests
 
             Assert.Equal(HttpStatusCode.NoContent, (await again.DeleteAsync($"/api/jobs/{id}")).StatusCode);
             Assert.Empty(Directory.GetFiles(directory));
+            using var resubmitted = await PostJobAsync(again, "/api/jobs", key);
+            Assert.Equal(HttpStatusCode.Accepted, resubmitted.StatusCode);
+            Assert.NotEqual(replay.Headers.Location, resubmitted.Headers.Location);
         }
         finally
         {
@@ -249,6 +302,20 @@ public class TextJobMeshTests
     }
 
     private static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
+
+    private static async Task<HttpResponseMessage> PostJobAsync(
+        HttpClient http, string path, string key, string body = Body, string? provider = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = Json(body) };
+        request.Headers.TryAddWithoutValidation("Idempotency-Key", key);
+
+        if (provider is not null)
+        {
+            request.Headers.Add("X-InferHub-Provider", provider);
+        }
+
+        return await http.SendAsync(request);
+    }
 
     private static Task<ConcurrentJobsMeshTests.JobMesh> StartAsync(JobsOptions? options = null) =>
         ConcurrentJobsMeshTests.JobMesh.StartAsync(

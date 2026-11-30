@@ -90,7 +90,8 @@ public sealed record ArchivedTextJob(
     int? ErrorStatus,
     string? ErrorCode,
     string? ErrorMessage,
-    int? RetryAfterSeconds);
+    int? RetryAfterSeconds,
+    TextJobIdempotency? Idempotency = null);
 
 /// <summary>
 /// <c>Jobs:Persistence=file</c>: <c>{id}.json</c> (the record) and <c>{id}.answer.json</c> (a succeeded job's answer)

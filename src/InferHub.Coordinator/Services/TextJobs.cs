@@ -143,6 +143,9 @@ public static class TextJobStage
     public const string Done = "done";
 }
 
+/// <summary>The digests needed to recognize a retry, without keeping the key or request body.</summary>
+public sealed record TextJobIdempotency(string KeyHash, string RequestHash);
+
 /// <summary>One job. Everything a status shows is a count, a name or a time; the request and the answer are held apart and never logged (rule 7).</summary>
 public sealed class TextJob
 {
@@ -173,6 +176,7 @@ public sealed class TextJob
     {
         var job = new TextJob(record.Id, record.ClientId, record.Kind, record.Model, record.CreatedAt, record.Dialect ?? TextJobDialect.Ollama)
         {
+            Idempotency = record.Idempotency,
             StartedAt = record.StartedAt,
             NodeId = record.NodeId,
             NodeName = record.NodeName,
@@ -192,7 +196,8 @@ public sealed class TextJob
             job.ErrorStatus = StatusCodes.Status503ServiceUnavailable;
             job.ErrorCode = TextJobStatus.HubRestarted;
             job.ErrorMessage = $"the hub restarted while this job was {record.Status}; it was not sent again, because the hub "
-                + "keeps no copy of a request — submit it again";
+                + (job.Idempotency is null ? "keeps no copy of a request — submit it again"
+                    : "keeps no copy of a request — submit it with a new Idempotency-Key to start a new job");
             job.RetryAfterSeconds = 1;
             return job;
         }
@@ -230,7 +235,7 @@ public sealed class TextJob
         {
             return new ArchivedTextJob(
                 Id, ClientId, Kind, Dialect, Model, CreatedAt, StartedAt, CompletedAt, Status, NodeId, NodeName, ServedBy,
-                Attempts, Pieces, Tokens, TokensPerSecond, ErrorStatus, ErrorCode, ErrorMessage, RetryAfterSeconds);
+                Attempts, Pieces, Tokens, TokensPerSecond, ErrorStatus, ErrorCode, ErrorMessage, RetryAfterSeconds, Idempotency);
         }
     }
 
@@ -240,6 +245,7 @@ public sealed class TextJob
     public string Model { get; }
     public string Dialect { get; }
     public DateTimeOffset CreatedAt { get; }
+    internal TextJobIdempotency? Idempotency { get; init; }
 
     public string Status { get; private set; } = TextJobStatus.Queued;
     public string Stage { get; private set; } = TextJobStage.Waiting;
@@ -562,7 +568,7 @@ public sealed class TextJob
 }
 
 /// <summary>Why a submit was not accepted: the status and the sentence.</summary>
-public sealed record TextJobRefusal(int Status, string Message, int? RetryAfterSeconds = null);
+public sealed record TextJobRefusal(int Status, string Message, int? RetryAfterSeconds = null, string? Code = null);
 
 /// <summary>
 /// Phase 150: the hub's text jobs. A job is the streamed request <see cref="InferenceCore"/> already knows how to
@@ -657,12 +663,19 @@ public sealed class TextJobRegistry(
     /// <summary>Writes what the job is now, with its answer if it succeeded. A job no longer held is not written back.</summary>
     private void Archive(TextJob job)
     {
-        if (!store.Enabled || !jobs.ContainsKey(job.Id))
+        if (!store.Enabled)
         {
             return;
         }
 
-        store.Save(job.ToArchive(), job.Status == TextJobStatus.Succeeded ? job.ResultJson() : null);
+        lock (admit)
+        {
+            if (jobs.ContainsKey(job.Id))
+            {
+                var record = job.ToArchive();
+                store.Save(record, record.Status == TextJobStatus.Succeeded ? job.ResultJson() : null);
+            }
+        }
     }
 
     public JobsOptions Options => options.Value;
@@ -676,13 +689,36 @@ public sealed class TextJobRegistry(
         string model,
         string? conversationKey,
         ProviderSteer steer,
-        string dialect = TextJobDialect.Ollama)
+        string dialect = TextJobDialect.Ollama,
+        TextJobIdempotency? idempotency = null)
     {
         var now = clock.GetUtcNow();
         TextJob job;
 
         lock (admit)
         {
+            if (idempotency is not null)
+            {
+                var existing = jobs.Values.FirstOrDefault(j =>
+                    j.ClientId == context.Client.Id && j.Idempotency?.KeyHash == idempotency.KeyHash);
+
+                if (existing is not null)
+                {
+                    if (existing.CompletedAt is { } completed && completed < now.AddSeconds(-options.Value.RetentionSeconds))
+                    {
+                        Remove(existing);
+                    }
+                    else
+                    {
+                        return existing.Idempotency == idempotency
+                            ? (existing, null)
+                            : (null, new TextJobRefusal(StatusCodes.Status409Conflict,
+                                "this Idempotency-Key was already used for a different text job request",
+                                Code: "idempotency_key_conflict"));
+                    }
+                }
+            }
+
             var mine = jobs.Values.Count(j => !j.IsTerminal && j.ClientId == context.Client.Id);
 
             if (mine >= options.Value.MaxActivePerClient)
@@ -709,12 +745,14 @@ public sealed class TextJobRegistry(
                 Remove(oldest);
             }
 
-            job = new TextJob(Guid.NewGuid(), context.Client.Id, kind, model, now, dialect);
+            job = new TextJob(Guid.NewGuid(), context.Client.Id, kind, model, now, dialect)
+            {
+                Idempotency = idempotency
+            };
             jobs[job.Id] = job;
+            // Record a newly accepted job before a concurrent retry can return its ID.
+            Archive(job);
         }
-
-        // Written on arrival, without the request (157 D3), so a restart before it ends still knows it existed.
-        Archive(job);
 
         // The kind, the model and the client — never the request (rule 7).
         logger.LogInformation("Accepted {Kind} job {JobId} ({Model}) for client {ClientId}", kind, job.Id, model, context.Client.Id);
@@ -779,14 +817,19 @@ public sealed class TextJobRegistry(
 
     public void Remove(TextJob job)
     {
-        if (jobs.TryRemove(job.Id, out _))
+        lock (admit)
         {
-            if (!job.IsTerminal)
+            if (!jobs.TryRemove(job.Id, out _))
             {
-                Cancel(job);
+                return;
             }
 
             store.Delete(job.Id);
+        }
+
+        if (!job.IsTerminal)
+        {
+            Cancel(job);
         }
     }
 
@@ -796,9 +839,9 @@ public sealed class TextJobRegistry(
 
         foreach (var job in jobs.Values)
         {
-            if (job is { IsTerminal: true, CompletedAt: { } completed } && completed < cutoff && jobs.TryRemove(job.Id, out _))
+            if (job is { IsTerminal: true, CompletedAt: { } completed } && completed < cutoff)
             {
-                store.Delete(job.Id);
+                Remove(job);
             }
         }
     }
