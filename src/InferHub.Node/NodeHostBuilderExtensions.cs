@@ -476,6 +476,20 @@ public static class NodeHostBuilderExtensions
             return;
         }
 
+        // Phase 159: text jobs on a solo node — the hub's Jobs: section, its validator's check, its archive, its book.
+        builder.Services.AddOptions<InferHub.Shared.Jobs.JobsOptions>()
+            .Bind(builder.Configuration.GetSection(InferHub.Shared.Jobs.JobsOptions.SectionName))
+            .ValidateOnStart();
+        builder.Services.AddSingleton<IValidateOptions<InferHub.Shared.Jobs.JobsOptions>, LocalApi.LocalJobsOptionsValidator>();
+        builder.Services.AddSingleton<InferHub.Shared.Jobs.ITextJobArchive>(sp =>
+            InferHub.Shared.Jobs.TextJobArchives.Create(
+                sp.GetRequiredService<IOptions<InferHub.Shared.Jobs.JobsOptions>>().Value,
+                (message, ex) => sp.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("InferHub.Jobs.Archive")
+                    .LogWarning(ex, "{Message}", message)));
+        builder.Services.AddSingleton<LocalApi.LocalTextJobRunner>();
+        builder.Services.AddHostedService<LocalApi.LocalTextJobSweeper>();
+
         var node = builder.Configuration
             .GetSection(NodeOptions.SectionName)
             .Get<NodeOptions>() ?? new NodeOptions();

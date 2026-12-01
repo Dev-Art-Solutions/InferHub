@@ -243,6 +243,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 157 | [A job kept across a restart, and asked in OpenAI's shape](#a-job-kept-across-a-restart-and-asked-in-openais-shape-v3118) — `Jobs:Persistence=file` keeps a finished answer through a hub restart; `/v1/jobs` submits and answers like `/v1/chat/completions` (done) | `v3.118.0` |
 | 156 | [A node with no language engine still offers its tools](#a-node-with-no-language-engine-still-offers-its-tools-v3117) — a `:tools` or `:diffusion` node with no Ollama tells the hub what its tools do, and the hub sends them work while the language engine is down (done) | `v3.117.0` |
 | 158 | [Retry a text job without starting another](#retry-a-text-job-without-starting-another-v3119) — `Idempotency-Key` gives a repeated submit the original job ID on either text job endpoint (done) | `v3.119.0` |
+| 159 | [Text jobs on a node with no coordinator](#text-jobs-on-a-node-with-no-coordinator-v3120) — `/api/jobs` and `/v1/jobs` on a solo node, with the coordinator's own code: persistence, `Idempotency-Key` and both dialects (done) | `v3.120.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1611,8 +1612,8 @@ stay for `Jobs:RetentionSeconds` (ten minutes) or until deleted, nothing is writ
 restart loses every job — unless `Jobs:Persistence=file` (v3.118, below). `Jobs:Enabled=false` turns the
 routes off.
 
-Not there yet: a solo node has no `/api/jobs`; a retrieval header on a submit is refused rather than
-applied; in a cluster a job lives on the hub that accepted it.
+A solo node serves the same jobs since v3.120 (below). Not there yet: a retrieval header on a submit
+is refused rather than applied; in a cluster a job lives on the hub that accepted it.
 
 #### A job kept across a restart, and asked in OpenAI's shape (v3.118+)
 
@@ -1673,6 +1674,29 @@ to be used again. Send retries to the same coordinator in clustered deployments.
 `Jobs:Persistence=file` restores the association after restart from digests of the key and request.
 An interrupted job still reports `hub_restarted`. To start a new execution after that failure,
 submit with a fresh key.
+
+#### Text jobs on a node with no coordinator (v3.120+)
+
+A node in solo mode (`LocalApi:Enabled=true`) serves `/api/jobs` and `/v1/jobs` itself: the same
+bodies, the same status, the same answer in both dialects, `Idempotency-Key`, and `Jobs:Persistence=file`
+with the same rules (the image keeps them under `/data/jobs`). It is the coordinator's own code, moved
+into the shared library, so the two cannot disagree about what a caller sees or how long an answer is kept.
+
+```http
+POST http://localhost:5081/v1/jobs
+{ "request": { "model": "llama3", "messages": [ { "role": "user", "content": "…" } ] } }
+
+GET http://localhost:5081/v1/jobs/{id}/result
+```
+
+What differs on a node:
+
+- **The wait is the node's slot gate.** With `Node:MaxConcurrency` set, a job that finds every slot
+  taken stays `queued` ("all 1 of this node's slots are busy") and goes when one frees, for up to
+  `Jobs:QueueSeconds`. With no cap a job goes straight to the engine.
+- **One owner.** Every job on the box belongs to the same caller, and `GET /api/jobs` lists them all;
+  there is no `/api/admin/jobs`.
+- The `Jobs:` section is the coordinator's, with the same defaults.
 
 ### A long context kept on the card, in RAM and on disk (v3.106+)
 

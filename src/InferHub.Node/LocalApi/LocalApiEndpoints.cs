@@ -75,6 +75,7 @@ public static class LocalApiEndpoints
         }
 
         app.MapLocalInferenceEndpoints();
+        app.MapLocalJobEndpoints();
         app.MapLocalOpenAiEndpoints();
 
         // Phase 41. Mapped unconditionally, like the inference routes: with tools off the runtime

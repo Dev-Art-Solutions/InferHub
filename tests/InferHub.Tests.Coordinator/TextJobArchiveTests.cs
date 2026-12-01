@@ -4,6 +4,7 @@ using InferHub.Coordinator.Auth;
 using InferHub.Coordinator.Endpoints;
 using InferHub.Coordinator.Observability;
 using InferHub.Coordinator.Services;
+using InferHub.Shared.Jobs;
 using InferHub.Shared.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -71,7 +72,7 @@ public class TextJobArchiveTests
         Assert.Equal(TextJobStatus.HubRestarted, back.ErrorCode);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, back.ErrorStatus);
         Assert.Contains("not sent again", back.ErrorMessage);
-        Assert.Contains("while this job was running", back.ErrorMessage);
+        Assert.Contains("restarted while this job was running", back.ErrorMessage);
         Assert.Contains("new Idempotency-Key", back.ErrorMessage);
         Assert.Equal("node-a", back.NodeId);
         Assert.NotNull(back.CompletedAt);

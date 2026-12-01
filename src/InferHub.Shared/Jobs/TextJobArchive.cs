@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace InferHub.Coordinator.Services;
+namespace InferHub.Shared.Jobs;
 
 /// <summary>
 /// Phase 157: a text job that outlives its hub — <b>rule 4's twelfth recorded exception</b>, and the seam that keeps it

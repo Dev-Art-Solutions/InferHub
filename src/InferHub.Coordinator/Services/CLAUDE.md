@@ -278,7 +278,7 @@ names that key (89 D3) — a caller submits a job because the answer takes long,
 when the status is asked: ready or why not, and per member its layers and `sentMiB` of `expectMiB` (142 D2); the head adds the
 same as the `detail` of its `preparing` reports. Nothing new is measured.
 
-**Not done, named:** solo mode has no `/api/jobs` (404); `/v1` has no job dialect; retrieval headers on a submit are a 400, not
+**Not done, named:** solo mode has no `/api/jobs` (404; **served since 159**); `/v1` has no job dialect (**since 157**); retrieval headers on a submit are a 400, not
 applied; in a cluster (132) a job lives on the hub that accepted it; no `/metrics` series and no `/api/status` block (the
 console's Jobs panel reads `/api/admin/jobs`).
 
@@ -399,10 +399,41 @@ sent once; what a caller loses is a resubmit, and it is told so.
 **Rejected: OpenAI's Responses API with `background: true`** — a second request and answer model on this hub for one feature,
 when the chat-completion object is the one every OpenAI SDK already reads.
 
-**Not done, named:** solo mode still has no jobs; in a cluster (132) each hub keeps its own archive and a promoted standby
+**Not done, named:** solo mode still has no jobs (**it has since 159**, below); in a cluster (132) each hub keeps its own archive and a promoted standby
 answers 404 for the old primary's jobs (56 D5's line); no `postgres`.
 
 Tests: `TextJobArchiveTests` (Coordinator — a second registry over the same directory: the answer back, an interrupted job
 failed and never dispatched, the window and the cap on load, delete and sweep unlink, the prompt on no file, a lost answer,
 none creates nothing, the validator), `TextJobMeshTests` (Mesh — `/v1/jobs` over a real node in OpenAI's shape, a second hub
 reading the first one's answer).
+
+### Phase 159 (a solo node runs text jobs, with the hub's code)
+
+`src/InferHub.Shared/Jobs/` (`TextJob.cs` — the model and `JobsOptions` with its `Problems()`; `TextJobArchive.cs`; `TextJobBook.cs`;
+`TextJobWire.cs`), the hub's `TextJobRegistry` and `JobEndpoints` over them, and on the node `LocalApi/LocalTextJobRunner.cs` +
+`LocalApi/LocalJobEndpoints.cs`. User-requested: the solo half 150 and 157 named as not done. 158's `Idempotency-Key` (v3.119, on the
+hub only) moved into the shared code with it, so a solo node honours it too.
+
+**D1, load-bearing — the job, its store and its wire moved into `InferHub.Shared`; what runs a job stayed per host.** `TextJobBook` holds
+the caps, the archive, the window on load, the cancel and the idempotency check; `TextJobWire` holds the submit body, the status JSON,
+both dialects' answers and the error shape. So "how long is an answer kept", "what does a restart do" and "what does a caller see" have
+one answer on both hosts (46 D6, 47's `ImageJobStore` precedent). The hub still runs a job through `InferenceCore` with `JobWatch`; a
+solo node runs it on its own `InferenceExecutor`. **Considered and rejected: a second registry in `LocalApi/`** — two copies of
+157 D2's window and v3.119's lock order, diverging the first time one is fixed. Rule 2 holds: no ASP.NET in the move (status codes are
+ints, logging is an `Action<string>`, the validators stay per host and report `JobsOptions.Problems()`); the routes and the events
+loop are each host's (37 D6). `InferHub.Shared.csproj` is still empty.
+
+**D2 — on a node the wait is the slot gate.** 150 D4's "a job waits out a 503" becomes: with `Node:MaxConcurrency` set, a job that
+finds every slot taken stays `queued`/`waiting` ("all N of this node's slots are busy") and tries again, until `Jobs:QueueSeconds`,
+then fails with that 503. With no cap there is no gate (37 D9) and a job goes straight to the engine. `Jobs:DeadlineSeconds` is the
+job's own clock, as on the hub. The status names the node (`Node:Name`, its id) at `sent`; there are no node reports, the node is the
+host.
+
+**D3 — what a solo node does not offer.** No admin listing (37 D5): `GET /api/jobs` lists the box's jobs and says `persistence`. One owner
+(38 D9): every job is `solo`'s. A retrieval header is the same 400 as on the hub. An `Idempotency-Key` request is the route and the
+body — there is no steer, priority or conversation to make two submits differ. The restart sentence now says "the server" on both hosts;
+the code stays `hub_restarted`, which clients already read.
+
+Tests: `TextJobWireTests` (Shared), `TextJobTests` + `TextJobArchiveTests` (Coordinator, unchanged in behaviour), `SoloTextJobTests`
+(Mesh — real Kestrel through the node's own composition root: follow and read, `/v1/jobs`, the gate waited out, a cancel reaching the
+engine, the next process reading the answer and failing what was cut, idempotency, refusals).

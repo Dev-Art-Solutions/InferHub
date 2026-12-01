@@ -130,6 +130,8 @@ ENV Node__DataDirectory=/data
 ENV INFERHUB_NODE_LOCAL_SETTINGS=/data/node.local.json
 ENV LocalApi__Urls=http://+:8080
 ENV LocalApi__Retrieval__DataDirectory=/data/retrieval
+# Phase 159: a solo node's text jobs, inert unless Jobs__Persistence=file.
+ENV Jobs__DataDirectory=/data/jobs
 
 ENV Tools__Enabled=true
 ENV Tools__Allowed__0=bg-tts-v5

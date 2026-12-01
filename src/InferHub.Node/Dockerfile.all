@@ -183,6 +183,8 @@ ENV Tools__ManifestDirectory=/opt/inferhub/tools/manifests
 ENV Tools__ScratchDirectory=/data/tools/scratch
 
 ENV Images__Jobs__DataDirectory=/data/images
+# Phase 159: a solo node's text jobs, inert unless Jobs__Persistence=file.
+ENV Jobs__DataDirectory=/data/jobs
 ENV Tools__Image__RecipeDirectory=/opt/inferhub/recipes
 ENV Tools__AllowModelDownload=true
 ENV Tools__Image__RequireGpu=true

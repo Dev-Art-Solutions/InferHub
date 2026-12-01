@@ -607,6 +607,11 @@ already knew and gets a true answer.
 > honest statement of rule 7 for it is "held for the dispatch and dropped", without the temp-file
 > clause.
 
+### Phase 159 (text jobs) — the pointer
+
+`Jobs/` is the text-job model, store and wire both hosts serve, moved here for 47 D6's reason. The decisions are in
+`src/InferHub.Coordinator/Services/CLAUDE.md` (150, 157, 159), where they were made.
+
 ### Phase 88 (cubemap re-projection) — the pointer
 
 The decisions are in `python/CLAUDE.md` (phase 88, D1–D5), for phase 55's reason. What lives here is

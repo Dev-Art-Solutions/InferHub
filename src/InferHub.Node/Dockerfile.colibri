@@ -104,6 +104,8 @@ ENV LocalApi__Urls=http://+:8080
 ENV LocalApi__Retrieval__DataDirectory=/data/retrieval
 ENV Tools__ScratchDirectory=/data/tools/scratch
 ENV Images__Jobs__DataDirectory=/data/images
+# Phase 159: a solo node's text jobs, inert unless Jobs__Persistence=file.
+ENV Jobs__DataDirectory=/data/jobs
 
 ENV Backend__Type=colibri
 ENV Colibri__Serve__Model=/models/colibri
