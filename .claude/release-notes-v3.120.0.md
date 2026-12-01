@@ -33,6 +33,17 @@ an API key:
   this job was running", one "while this job was queued", neither sent again. The prompt was in none of the files. `DELETE`
   removed the answer's files.
 
+## Checked on the published image
+
+`ghcr.io/dev-art-solutions/inferhub-node:3.120.0` (revision `638f45a`), solo, on a named volume at `/data`, with
+`Jobs__Persistence=file`, `Node__MaxConcurrency=1`, an API key and this machine's Ollama: the same run as above — one job for two
+submits under one key, the second long job `queued` behind the first, and after `docker stop` + `docker start` the answer back word
+for word and both cut jobs `hub_restarted` (running, queued). `/data/jobs` held the files, owned by `app`; the prompt was in none.
+
+The first CI run of the tag failed on two timing tests unrelated to this phase (`EgressCheckMeshTests`, then
+`PriorityTests.WaitingForCapacityAHigherClassGoesFirst`, which also failed once on v3.108); both pass locally, and the third run
+was green.
+
 ## Tests
 
 - `SoloTextJobTests` (new, Mesh): a job followed and read through the node's own composition root over real Kestrel; `/v1/jobs`
