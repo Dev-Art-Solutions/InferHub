@@ -59,6 +59,29 @@ public sealed class DispatcherOptions
     public DispatchDeadline DeadlineFor(InferenceJob job) => DeadlineFor(CapabilityKinds.ForJobKind(job.Kind));
 }
 
+/// <summary>
+/// Phase 161: the deadline a blocking dispatch takes when work the hub runs itself (a batch line) enters one. It rides the flow
+/// as <c>JobWatch</c> does (150 D2) — <c>InferenceCore</c> and its failover pass nothing along.
+/// </summary>
+public static class DispatchDeadlineScope
+{
+    private static readonly AsyncLocal<DispatchDeadline?> current = new();
+
+    public static DispatchDeadline? Current => current.Value;
+
+    public static IDisposable Enter(DispatchDeadline deadline)
+    {
+        var previous = current.Value;
+        current.Value = deadline;
+        return new Restore(previous);
+    }
+
+    private sealed class Restore(DispatchDeadline? previous) : IDisposable
+    {
+        public void Dispose() => current.Value = previous;
+    }
+}
+
 /// <summary>How long the hub waits for one dispatched job, and which config key said so.</summary>
 public readonly record struct DispatchDeadline(string? Capability, TimeSpan Timeout, string Source)
 {

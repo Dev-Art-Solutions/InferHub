@@ -78,7 +78,8 @@ public sealed class Dispatcher(
         InferenceJob job,
         CancellationToken cancellationToken)
     {
-        var deadline = options.Value.DeadlineFor(job);
+        // Phase 161: a batch line runs on its batch's clock, not on the one a caller waiting at a socket gets.
+        var deadline = DispatchDeadlineScope.Current ?? options.Value.DeadlineFor(job);
         var model = ModelOf(job);
         var tcs = new TaskCompletionSource<InferenceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new PendingResult<InferenceResult>(node.ConnectionId, node.NodeId, tcs, model);

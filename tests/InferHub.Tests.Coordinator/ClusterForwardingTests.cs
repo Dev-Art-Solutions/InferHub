@@ -41,7 +41,8 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
         peerA = await StartAsync(_ => { }, app => app.Run(context =>
         {
             context.Response.StatusCode = context.Request.Path.StartsWithSegments("/api/images/jobs")
-                || context.Request.Path.StartsWithSegments("/api/jobs") || context.Request.Path.StartsWithSegments("/v1/jobs") ? 404 : 500;
+                || context.Request.Path.StartsWithSegments("/api/jobs") || context.Request.Path.StartsWithSegments("/v1/jobs")
+                || context.Request.Path.StartsWithSegments("/v1/files") || context.Request.Path.StartsWithSegments("/v1/batches") ? 404 : 500;
             return Task.CompletedTask;
         }));
 
@@ -77,6 +78,14 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
                 return;
             }
 
+            if (context.Request.Path.StartsWithSegments("/v1/files") || context.Request.Path.StartsWithSegments("/v1/batches"))
+            {
+                var mine = context.Request.Path.Value!.Contains("_onB") || context.Request.Path.Value.Contains("-onB") || seenByB.Last().Body.Contains("file-onB");
+                context.Response.StatusCode = mine ? 200 : 404;
+                await context.Response.WriteAsync("batch on hub-b");
+                return;
+            }
+
             context.Response.Headers["X-Peer"] = "hub-b";
             context.Response.Headers[ClusterRoleMiddleware.RoleHeader] = "active";
             context.Response.ContentType = "application/x-ndjson";
@@ -109,6 +118,7 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
                 builder.Services.AddSingleton(peers);
                 builder.Services.AddSingleton<INodeRegistry>(registry);
                 builder.Services.AddSingleton(Jobs(registry));
+                builder.Services.AddSingleton(Batches(registry));
                 builder.Services.AddHttpClient(ClusterForwardingMiddleware.ClientName, http => http.Timeout = Timeout.InfiniteTimeSpan);
             },
             app =>
@@ -253,6 +263,53 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
         // Nobody holds it: this member answers — its own 404, or (160 D3) the cluster's Postgres.
         using var nowhere = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), string.Format(path, Guid.NewGuid())));
         Assert.Equal("hub-m", nowhere.Headers.GetValues("X-Served-Here").Single());
+    }
+
+    [Theory]
+    [InlineData("GET", "/v1/files/file-onB")]
+    [InlineData("GET", "/v1/files/file-onB/content")]
+    [InlineData("DELETE", "/v1/files/file-onB")]
+    [InlineData("GET", "/v1/batches/batch_onB")]
+    [InlineData("POST", "/v1/batches/batch_onB/cancel")]
+    public async Task ABatchOrAFileThisMemberDoesNotHoldIsFoundOnTheMemberThatHoldsIt(string method, string path)
+    {
+        // 161 D5.
+        using var held = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path));
+        Assert.Equal(HttpStatusCode.OK, held.StatusCode);
+        Assert.Equal("batch on hub-b", await held.Content.ReadAsStringAsync());
+        Assert.Equal("hub-b", held.Headers.GetValues(ClusterForwardingMiddleware.ForwardedToHeader).Single());
+
+        using var nowhere = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), path.Replace("onB", "nowhere")));
+        Assert.Equal("hub-m", nowhere.Headers.GetValues("X-Served-Here").Single());
+    }
+
+    [Fact]
+    public async Task ABatchIsCreatedOnTheMemberThatHoldsItsInputFileAndAFileHeldHereStaysHere()
+    {
+        using var there = await client.SendAsync(CreateBatch("file-onB"));
+        Assert.Equal("hub-b", there.Headers.GetValues(ClusterForwardingMiddleware.ForwardedToHeader).Single());
+        Assert.Contains("\"file-onB\"", seenByB.Single(s => s.Method == "POST").Body);
+
+        var local = member.Services.GetRequiredService<BatchRegistry>().FilesOf("anonymous").Single().Id;
+        using var here = await client.SendAsync(CreateBatch(local));
+        Assert.Equal("hub-m", here.Headers.GetValues("X-Served-Here").Single());
+        Assert.Contains(local, await here.Content.ReadAsStringAsync());
+
+        // The list is this member's own (132 D6).
+        using var list = await client.GetAsync("/v1/batches");
+        Assert.Equal("hub-m", list.Headers.GetValues("X-Served-Here").Single());
+    }
+
+    private static HttpRequestMessage CreateBatch(string file) => new(HttpMethod.Post, "/v1/batches")
+    {
+        Content = new StringContent($"{{\"input_file_id\":\"{file}\",\"endpoint\":\"/v1/chat/completions\",\"completion_window\":\"24h\"}}", Encoding.UTF8, "application/json")
+    };
+
+    private static BatchRegistry Batches(NodeRegistry registry)
+    {
+        var batches = new BatchRegistry(Options.Create(new BatchesOptions()), null!, registry, null!, null!, null!, new Metrics(), NullLogger<BatchRegistry>.Instance);
+        batches.Upload("anonymous", "batch", "local.jsonl", Encoding.UTF8.GetBytes("{}\n"));
+        return batches;
     }
 
     private static HttpRequestMessage Job(string model, string prefix)

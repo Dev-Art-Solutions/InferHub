@@ -193,6 +193,12 @@ builder.Services.AddSingleton<InferHub.Shared.Jobs.ITextJobArchive>(sp =>
                 .LogWarning(ex, "{Message}", message)));
 builder.Services.AddSingleton<TextJobRegistry>(sp => ActivatorUtilities.CreateInstance<TextJobRegistry>(sp, sp.GetRequiredService<ShardPeerPublisher>()));
 builder.Services.AddHostedService<TextJobSweeper>();
+
+// Phase 161: OpenAI's Batch API — /v1/files and /v1/batches, in memory and bounded (Batches:MaxStoredBytes); nothing is written.
+builder.Services.AddOptions<BatchesOptions>().Bind(builder.Configuration.GetSection(BatchesOptions.SectionName)).ValidateOnStart();
+builder.Services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<BatchesOptions>, BatchesOptionsValidator>();
+builder.Services.AddSingleton<BatchRegistry>();
+builder.Services.AddHostedService<BatchSweeper>();
 builder.Services.AddSingleton<ThroughputTracker>();
 builder.Services.AddHostedService<NodeReaper>();
 
@@ -489,6 +495,7 @@ app.MapMetricsEndpoint(version);
 app.MapInferenceEndpoints();
 app.MapJobEndpoints();
 app.MapOpenAiEndpoints();
+app.MapBatchEndpoints();
 app.MapToolEndpoints();
 
 // Phase 42. Beside /api/tools/{capability} rather than replacing it: an operator who writes their

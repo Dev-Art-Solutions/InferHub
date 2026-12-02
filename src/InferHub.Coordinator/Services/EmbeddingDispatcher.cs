@@ -44,9 +44,11 @@ public sealed class EmbeddingDispatcher(
         // fleet" true without threading a client id through four call chains. Attribution
         // comes from the request that triggered the work; fleet work with no request behind
         // it (none exists today) would meter as anonymous.
-        var client = httpContextAccessor.HttpContext is { } httpContext
-            ? Auth.BearerApiKeyMiddleware.ClientOf(httpContext)
-            : Auth.ResolvedClient.Anonymous;
+        // Phase 161: a batch line has no request behind it; the batch says whose it is.
+        var client = EmbeddingAttribution.Client
+            ?? (httpContextAccessor.HttpContext is { } httpContext
+                ? Auth.BearerApiKeyMiddleware.ClientOf(httpContext)
+                : Auth.ResolvedClient.Anonymous);
         usage.RecordEmbedResponse(client, model, responseJson);
 
         return responseJson;
@@ -99,3 +101,25 @@ public sealed class EmbeddingDispatcher(
     }
 }
 
+/// <summary>
+/// Phase 161: whose usage an embed is when no HTTP request is behind it — a batch line the hub sends on its submitter's
+/// behalf. Rides the flow as <c>AuditScope</c> does (125 D2).
+/// </summary>
+public static class EmbeddingAttribution
+{
+    private static readonly AsyncLocal<Auth.ResolvedClient?> current = new();
+
+    public static Auth.ResolvedClient? Client => current.Value;
+
+    public static IDisposable Enter(Auth.ResolvedClient client)
+    {
+        var previous = current.Value;
+        current.Value = client;
+        return new Restore(previous);
+    }
+
+    private sealed class Restore(Auth.ResolvedClient? previous) : IDisposable
+    {
+        public void Dispose() => current.Value = previous;
+    }
+}

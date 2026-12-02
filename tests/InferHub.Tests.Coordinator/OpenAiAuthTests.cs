@@ -28,6 +28,11 @@ public class OpenAiAuthTests
     [InlineData("/v1/videos")]
     [InlineData("/v1/videos/video_abc")]
     [InlineData("/v1/videos/video_abc/content")]
+    // Phase 161: a file of prompts and the answers to them, under the same prefix — checked, not assumed.
+    [InlineData("/v1/files")]
+    [InlineData("/v1/files/file-abc/content")]
+    [InlineData("/v1/batches")]
+    [InlineData("/v1/batches/batch_abc/cancel")]
     public async Task OpenAiRoutesRejectMissingToken(string path)
     {
         var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);

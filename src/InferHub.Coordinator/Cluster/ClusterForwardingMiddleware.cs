@@ -9,6 +9,7 @@ namespace InferHub.Coordinator.Cluster;
 /// none of whose nodes hold the model it asks for. This passes such a request to a member whose nodes do, and streams the
 /// answer back unchanged; and a job id this member never issued is looked for on the others. Phase 160: text jobs too — a
 /// submit to <c>/api/jobs</c> or <c>/v1/jobs</c> names its model at <c>request.model</c>, and their ids are found as image ids are.
+/// Phase 161: a batch, its files, and a create that names an input file are found on the member that holds them.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -84,6 +85,20 @@ internal sealed class ClusterForwardingMiddleware(
             return;
         }
 
+        // Phase 161 D5: a batch and its files live on the member that holds them.
+        if (BatchTarget(context.Request) is { } target)
+        {
+            var batches = context.RequestServices.GetService<BatchRegistry>();
+            await HeldElsewhereAsync(context, batches is null || (target.File ? batches.HoldsFile(target.Id) : batches.HoldsBatch(target.Id)), rewindable: false);
+            return;
+        }
+
+        if (await BatchInputFileAsync(context) is { } inputFile)
+        {
+            await HeldElsewhereAsync(context, context.RequestServices.GetService<BatchRegistry>()?.HoldsFile(inputFile) != false, rewindable: true);
+            return;
+        }
+
         if (await ModelAsync(context) is { } model
             && context.RequestServices.GetRequiredService<INodeRegistry>().FindNodesWithModel(model).Count == 0
             && peers.FindFor(model) is { } peer)
@@ -126,6 +141,83 @@ internal sealed class ClusterForwardingMiddleware(
         }
 
         await next(context);
+    }
+
+    /// <summary>
+    /// Phase 161 D5: served here when this member holds it; otherwise each live member in turn until one does not answer 404, and
+    /// this member's own 404 when none has it.
+    /// </summary>
+    private async Task HeldElsewhereAsync(HttpContext context, bool held, bool rewindable)
+    {
+        if (!held)
+        {
+            foreach (var peer in peers.Live)
+            {
+                if (await TryForwardAsync(context, peer, rewindable, missingIsFinal: false))
+                {
+                    return;
+                }
+            }
+
+            if (rewindable)
+            {
+                context.Request.Body.Position = 0;
+            }
+        }
+
+        await next(context);
+    }
+
+    /// <summary><c>/v1/files/{id}…</c> (GET, DELETE) and <c>/v1/batches/{id}</c> (GET) or <c>…/cancel</c> (POST).</summary>
+    private static (string Id, bool File)? BatchTarget(HttpRequest request)
+    {
+        if (request.Path.StartsWithSegments("/v1/files", out var fileRest)
+            && (HttpMethods.IsGet(request.Method) || HttpMethods.IsDelete(request.Method))
+            && fileRest.Value?.TrimStart('/').Split('/')[0] is { Length: > 0 } file)
+        {
+            return (file, true);
+        }
+
+        if (request.Path.StartsWithSegments("/v1/batches", out var batchRest)
+            && batchRest.Value?.TrimStart('/').Split('/') is [{ Length: > 0 } batch, ..] parts
+            && ((HttpMethods.IsGet(request.Method) && parts.Length == 1) || (HttpMethods.IsPost(request.Method) && parts is [_, "cancel"])))
+        {
+            return (batch, false);
+        }
+
+        return null;
+    }
+
+    /// <summary>The <c>input_file_id</c> of a <c>POST /v1/batches</c>, with the body left readable from the start.</summary>
+    private static async Task<string?> BatchInputFileAsync(HttpContext context)
+    {
+        var request = context.Request;
+
+        if (!HttpMethods.IsPost(request.Method) || !request.Path.Equals("/v1/batches", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        request.EnableBuffering();
+
+        try
+        {
+            using var document = await JsonDocument.ParseAsync(request.Body, cancellationToken: context.RequestAborted);
+
+            return document.RootElement.ValueKind is JsonValueKind.Object
+                   && document.RootElement.TryGetProperty("input_file_id", out var id)
+                   && id.ValueKind is JsonValueKind.String
+                ? id.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        finally
+        {
+            request.Body.Position = 0;
+        }
     }
 
     private static (Guid Id, bool Text)? JobId(HttpRequest request)

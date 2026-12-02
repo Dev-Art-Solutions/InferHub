@@ -245,6 +245,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 158 | [Retry a text job without starting another](#retry-a-text-job-without-starting-another-v3119) — `Idempotency-Key` gives a repeated submit the original job ID on either text job endpoint (done) | `v3.119.0` |
 | 159 | [Text jobs on a node with no coordinator](#text-jobs-on-a-node-with-no-coordinator-v3120) — `/api/jobs` and `/v1/jobs` on a solo node, with the coordinator's own code: persistence, `Idempotency-Key` and both dialects (done) | `v3.120.0` |
 | 160 | [Text jobs across a coordinator cluster](#text-jobs-across-a-coordinator-cluster-v3121) — active-active members pass a job on and find its id on any member; `Jobs:Persistence=postgres` keeps jobs in the cluster's Postgres, so a finished answer outlives the member that ran it; a standby refuses `/api/jobs` (done) | `v3.121.0` |
+| 161 | [A file of requests in, a file of answers out](#a-file-of-requests-in-a-file-of-answers-out-v3122) — OpenAI's Batch API on the fleet: `/v1/files` and `/v1/batches`, lines run a few at a time at `background` priority through the hub's own dispatch path, waiting out a full fleet; in memory only (done) | `v3.122.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1724,6 +1725,55 @@ submitted on one member and polled on whichever one the balancer picks next:
 In standby mode, a standby now refuses `/api/jobs` (as it refused `/v1/jobs`), and with `postgres` a promoted
 standby answers for the old active's jobs. **Still per member:** `GET /api/jobs` lists this member's jobs, and an
 `Idempotency-Key` retry that reaches another member starts a second job.
+
+#### A file of requests in, a file of answers out (v3.122+)
+
+Ten thousand prompts to run overnight do not need ten thousand requests. The coordinator speaks OpenAI's Batch API:
+upload a JSONL file, create a batch from it, come back for a file of answers. Any OpenAI SDK works unchanged:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://hub:5080/v1", api_key="...")
+
+f = client.files.create(file=open("requests.jsonl", "rb"), purpose="batch")
+b = client.batches.create(input_file_id=f.id, endpoint="/v1/chat/completions", completion_window="24h")
+# ... later
+b = client.batches.retrieve(b.id)          # status, request_counts {total, completed, failed}
+answers = client.files.content(b.output_file_id).text
+```
+
+Each line of `requests.jsonl` is `{"custom_id": "...", "method": "POST", "url": "/v1/chat/completions", "body": {...}}`;
+`url` is `/v1/chat/completions`, `/v1/completions` or `/v1/embeddings`, the same for every line of a batch. Each line of
+the output is `{"id", "custom_id", "response": {"status_code": 200, "request_id", "body": {...}}, "error": null}`, in the
+input's order; lines that did not get a 200 go to `error_file_id` instead.
+
+- **A line is an ordinary request.** It passes the same admission, client limits, routing, queues, organisations,
+  providers and metering as the route it names, on behalf of the key that created the batch.
+- **A few at a time, behind everyone else.** `Batches:Parallel` (4) lines per batch are in flight at once. With
+  [priority classes](#priority-classes-v386) on, they run as `background` (`Batches:Priority`) — they never go above the
+  client's own class.
+- **"Not now" is waited out.** A full fleet (503) or the client's own rate limit (429) makes the line wait and try again,
+  until the batch's window (`Batches:WindowSeconds`, 24 h) ends; the lines still unanswered then are `batch_expired`.
+  `POST /v1/batches/{id}/cancel` stops the lines in flight (the node is told) and starts no other.
+- **A bad file is refused whole.** The create call checks every line (`custom_id` unique, `method` POST, `url` the
+  batch's endpoint, `body.model` set) and answers a `failed` batch with `errors` by line number; nothing is sent.
+- **Everything is in memory.** The files are prompts and answers. They are kept `Batches:RetentionSeconds` (24 h) or
+  until `DELETE /v1/files/{id}`, all files together are bounded by `Batches:MaxStoredBytes` (512 MiB; an upload past it is
+  a 503, nothing is dropped to make room), and **a coordinator restart loses every file and batch**. Nothing is written to
+  disk, not even a temp file for the upload.
+- A file and a batch belong to the key that made them. `GET /api/admin/batches` lists every batch with its client and
+  counts, never a line. In an [active-active cluster](#active-active-every-coordinator-serves-v392) a batch, its files and
+  a create that names an input file are found on the member that holds them.
+
+| Key | Default | |
+|---|---|---|
+| `Batches:Enabled` | `true` | off answers `/v1/files` and `/v1/batches` with a 404 naming the key |
+| `Batches:MaxFileBytes` | 32 MiB | one upload |
+| `Batches:MaxRequestsPerBatch` | 10 000 | lines in one file |
+| `Batches:MaxActivePerClient` | 4 | unfinished batches per key; then 429 |
+| `Batches:LineDeadlineSeconds` | 3600 | one line's dispatch deadline, in place of `Dispatcher:TimeoutSeconds` |
+
+Not offered: a batch on a solo node, `/v1/responses` lines, keeping batches across a restart.
 
 ### A long context kept on the card, in RAM and on disk (v3.106+)
 

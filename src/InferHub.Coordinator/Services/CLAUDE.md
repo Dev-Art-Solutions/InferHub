@@ -438,3 +438,55 @@ the code stays `hub_restarted`, which clients already read.
 Tests: `TextJobWireTests` (Shared), `TextJobTests` + `TextJobArchiveTests` (Coordinator, unchanged in behaviour), `SoloTextJobTests`
 (Mesh — real Kestrel through the node's own composition root: follow and read, `/v1/jobs`, the gate waited out, a cancel reaching the
 engine, the next process reading the answer and failing what was cut, idempotency, refusals).
+
+### Phase 161 (a file of requests in, a file of answers out: OpenAI's Batch API on the fleet)
+
+`Batches.cs` (`Batches:` options + validator, `BatchFile`, `Batch`, `BatchRegistry` — the store, the check, the runner — and the sweeper),
+`OpenAi/BatchEndpoints.cs` (`/v1/files`, `/v1/batches`, `/api/admin/batches`), `DispatchDeadlineScope` (in `DispatcherOptions.cs`, read by
+`Dispatcher.DispatchAsync`), `EmbeddingAttribution` (in `EmbeddingDispatcher.cs`), and the batch half of `ClusterForwardingMiddleware`.
+User-picked from five candidates: batches in OpenAI's shape, so `client.batches.create(...)` in every SDK works against a hub.
+
+**D1, load-bearing — a line is the blocking request `InferenceCore` already runs, sent by the hub on its submitter's behalf.** Chat and
+completions lines go through `InferenceCore.DispatchAsync` (`stream: false`) with the create call's `ClientContext` and steer, so admission,
+the client's limits, routing, the queues, the slot wait, organisations (entered again in the run, 130), providers and metering are the
+route's own (21 D3); an embeddings line goes through `IEmbeddingDispatcher` as `/v1/embeddings` does — which takes no admission (named in 154),
+and is metered to the submitter through `EmbeddingAttribution`, because the funnel's `IHttpContextAccessor` has no request in a batch and
+would have metered it as `anonymous`. A line runs on `Batches:LineDeadlineSeconds` (3600) through `DispatchDeadlineScope`, not on the 300 s a
+caller at a socket gets (89 D3's naming: the expiry says that key). **Considered and rejected: a batch as N text jobs** — a client's
+`Jobs:MaxActivePerClient` (16) would refuse a batch of seventeen, and each would keep a status nobody reads; **and a queue of its own**, 150 D1's reason.
+
+**D2 — `Parallel` lines at once, at `background` priority, and "not now" is waited out.** A batch holds a `SemaphoreSlim(Parallel)` (4), so
+one batch cannot take the fleet. While priority is on (126) its lines run at `Batches:Priority` (`background`, or `normal`; never `essential`,
+the validator refuses it) or at the client's class if that is lower — a batch only lowers (126 D2). A line answered 503 (fleet full, a group
+reassembling, nobody sharing) or 429 (the client's own rate or concurrency limit) waits `Retry-After` (1–30 s) and goes again until the window
+(`WindowSeconds`, 86400 — OpenAI's `24h` is the only `completion_window` accepted); any other status is that line's answer, in the error file.
+A line that produced an answer is never sent again (47 D7). When the window ends, the lines not answered are `batch_expired` and the batch is
+`expired`; a cancel ends the ones in flight through their token (the node is told, 107) and starts no other, `batch_cancelled`.
+
+**D3 — everything is in memory, bounded, and dropped on time: rule 4 holds, and rule 7 is the reason.** A batch's input is a file of prompts
+and its output a file of answers. Nothing is written — a restart loses every file and batch, and the docs say so; 157 D3's "the request is
+never written" is why there is no `Persistence` here. `MaxStoredBytes` (512 MiB) bounds every file held, inputs and outputs; an upload past it is
+a 503 naming the key, and **nothing is evicted to make room** — a caller's unread answers are not the hub's to drop. A batch's own output is
+kept even past the cap (it was paid for); the next upload is what is refused. `MaxFileBytes` (32 MiB) bounds one upload, read section by
+section with `MultipartReader` and counted as it arrives, because `ReadFormAsync` would spill it into an `ASPNETCORE_*.tmp` (53's finding). A
+line's request is dropped the moment it has its answer, and both are dropped when the files are written. Files and finished batches go after
+`RetentionSeconds` (86400) or on `DELETE`. A file and a batch are their submitter's: another client's id is the 404 of none (25 D4).
+`/api/admin/batches` lists every batch with its client and counts, never a line. Nothing logs a line or an answer (`NoPromptAndNoAnswerReachesTheLog`).
+
+**D4 — the create call checks the file, and a bad file is a `failed` batch with `errors`, as OpenAI answers.** Each line: a JSON object, a
+unique `custom_id`, `method: POST`, `url` equal to the batch's `endpoint`, a `body` with a `model`; at most `MaxRequestsPerBatch` (10 000). Up to
+100 errors, by line number. The batch is never half-run: one bad line fails it before anything is sent. A body the translator refuses at run
+time (a remote `image_url`, 29 D2) is that line's 400, not the batch's. `MaxActivePerClient` (4) unfinished batches per client, then 429.
+
+**D5 — in an active-active cluster a batch and its files are found on the member that holds them (132 D4, 160 D1).** `GET`/`DELETE
+/v1/files/{id}…`, `GET /v1/batches/{id}` and `POST …/cancel` for an id this member does not hold go to each live member until one does not
+answer 404; a `POST /v1/batches` whose `input_file_id` is not held here goes to the member that holds it (body rewound, as 132 D3's). Lists stay
+per member (132 D6); a standby refuses all of it already, under `/v1` (32 D6).
+
+**Not done, named:** persistence (D3 — deliberately); a solo node has no batches; no console panel and no `/metrics` series; `/v1/responses`
+lines; a batch's lines are not retried on another member when a member stops (the batch is lost with it, like everything in its memory).
+
+Tests: `BatchTests` (Coordinator — the file check by line, a failed batch sends nothing, the files in the input's order, `Parallel`, a 503
+waited out, the window, a cancel, an embed metered to its submitter, tenancy, the storage cap, retention, the log, the validator),
+`ClusterForwardingTests` (D5), `OpenAiAuthTests` (the routes under the guard), `BatchMeshTests` (Mesh — multipart upload to answers through a
+real node two at a time, a cancel reaching the backend, a bad file, off).
