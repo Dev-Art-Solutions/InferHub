@@ -85,6 +85,21 @@ are gitignored, so the plan checks run on a maintainer's clone only), and the Po
 integration suites. **Skipped is not passed** — the counts in a release note say how many were
 skipped, and that number is part of the claim.
 
+## Clean up after every test run that used Docker
+
+Every check that starts containers — a gated suite's Postgres or Qdrant, a live rig, the published-image check — ends by
+removing what it created, in the same session, before the next step:
+
+- **Containers and networks** it started: `docker rm -fv <name>` — the `-v` matters: `postgres` and `qdrant` declare a
+  `VOLUME`, so a plain `rm -f` leaves an anonymous volume behind every time.
+- **Anonymous volumes** left anyway: `docker volume ls -qf dangling=true`, and remove only the ones created during this
+  run (`docker volume inspect -f '{{.CreatedAt}}'`) — a dangling volume from another project is not this run's to delete.
+- **Images pulled only for the check** (`ghcr.io/dev-art-solutions/inferhub-*:X.Y.Z`, a test-built `inferhub-lab-*`);
+  keep base images that were already on the machine (`postgres:16`).
+- **Rig output** under `C:/tmp/<phase>`: published binaries and node data directories.
+
+A rig script's `down` does all of this, and the release notes do not say "checked" until it has run.
+
 ## The `heavy-mesh` collection (phase 53)
 
 `ImageJobTests`, `ToolUploadTests` and `SoloUploadParityTests` share a collection with

@@ -386,7 +386,7 @@ pattern for any new key-checking middleware. The loopback exemption is shared (o
 
 Each phase is one mini-release: implement, keep the phase's **test slice** green, bump `<Version>`,
 tag, release notes in `.claude/`, then the rest of the checklist in `plan/CLAUDE.md` — README, the
-static site, the blog post, FB and X, every phase without exception.
+static site, the blog post, FB and X, every phase without exception. Any test run that used Docker removes what it made (`tests/CLAUDE.md`).
 
 `plan/00-overview.md` indexes every phase; a brief is `plan/phase-NN-*.md` and is written **the day
 its phase starts** (54 D1). **When asked to start a phase, read its brief first.** When asked to
