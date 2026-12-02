@@ -177,12 +177,20 @@ builder.Services.AddHostedService<ImageJobSweeper>();
 // record and a succeeded job's answer for the retention window — rule 4's twelfth exception; never the request.
 builder.Services.AddOptions<InferHub.Shared.Jobs.JobsOptions>().Bind(builder.Configuration.GetSection(InferHub.Shared.Jobs.JobsOptions.SectionName)).ValidateOnStart();
 builder.Services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<InferHub.Shared.Jobs.JobsOptions>, JobsOptionsValidator>();
+// Phase 160: Jobs:Persistence=postgres keeps them in the cluster's own Postgres, readable from every member (the validator
+// refuses it without Cluster:Enabled).
 builder.Services.AddSingleton<InferHub.Shared.Jobs.ITextJobArchive>(sp =>
-    InferHub.Shared.Jobs.TextJobArchives.Create(
-        sp.GetRequiredService<IOptions<InferHub.Shared.Jobs.JobsOptions>>().Value,
-        (message, ex) => sp.GetRequiredService<ILoggerFactory>()
-            .CreateLogger("InferHub.Jobs.Archive")
-            .LogWarning(ex, "{Message}", message)));
+    InferHub.Shared.Jobs.TextJobPersistence.Normalise(sp.GetRequiredService<IOptions<InferHub.Shared.Jobs.JobsOptions>>().Value.Persistence)
+        == InferHub.Shared.Jobs.TextJobPersistence.Postgres
+        ? new PostgresTextJobArchive(
+            sp.GetRequiredService<IOptions<ClusterOptions>>().Value,
+            sp.GetRequiredService<IClusterMembership>().InstanceId,
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger("InferHub.Jobs.Archive"))
+        : InferHub.Shared.Jobs.TextJobArchives.Create(
+            sp.GetRequiredService<IOptions<InferHub.Shared.Jobs.JobsOptions>>().Value,
+            (message, ex) => sp.GetRequiredService<ILoggerFactory>()
+                .CreateLogger("InferHub.Jobs.Archive")
+                .LogWarning(ex, "{Message}", message)));
 builder.Services.AddSingleton<TextJobRegistry>(sp => ActivatorUtilities.CreateInstance<TextJobRegistry>(sp, sp.GetRequiredService<ShardPeerPublisher>()));
 builder.Services.AddHostedService<TextJobSweeper>();
 builder.Services.AddSingleton<ThroughputTracker>();

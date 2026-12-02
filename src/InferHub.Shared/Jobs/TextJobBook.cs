@@ -19,6 +19,7 @@ public sealed class TextJobBook
     private readonly TimeProvider clock;
     private readonly string host;
     private readonly Action<string>? info;
+    private DateTimeOffset lastExpired = DateTimeOffset.MinValue;
 
     /// <param name="host">What this host calls itself in a refusal ("hub", "node").</param>
     public TextJobBook(JobsOptions options, ITextJobArchive? archive, TimeProvider? time, string host, Action<string>? info = null)
@@ -35,8 +36,14 @@ public sealed class TextJobBook
 
     public TimeProvider Clock => clock;
 
-    /// <summary><c>none</c> or <c>file</c>, as a listing reports it.</summary>
-    public string Persistence => store.Enabled ? TextJobPersistence.File : TextJobPersistence.None;
+    /// <summary><c>none</c>, <c>file</c> or (160) <c>postgres</c>, as a listing reports it.</summary>
+    public string Persistence => store.Shared ? TextJobPersistence.Postgres : store.Enabled ? TextJobPersistence.File : TextJobPersistence.None;
+
+    /// <summary>
+    /// Phase 160 D3: whether the cluster member named by a shared record is alive now. Its unfinished job is then its own to
+    /// answer for; one whose member is gone is failed here. Unset (a lone host): nobody else is alive.
+    /// </summary>
+    public Func<string, bool>? OwnerAlive { get; set; }
 
     /// <summary>
     /// 157 D2: the window is applied on load, before the first request — a host that was down for a day never serves an
@@ -187,8 +194,80 @@ public sealed class TextJobBook
         return (job, null, true);
     }
 
-    public TextJob? Find(Guid id, string clientId) =>
-        jobs.TryGetValue(id, out var job) && job.ClientId == clientId ? job : null;
+    public TextJob? Find(Guid id, string clientId) => Lookup(id, clientId).Job;
+
+    /// <summary>
+    /// <see cref="Find"/>, and (160) when the job is not here but runs on a cluster member that is alive, that member's name —
+    /// so the caller hears "try again" rather than the 404 of a job that never existed.
+    /// </summary>
+    public (TextJob? Job, string? RunningOn) Lookup(Guid id, string clientId)
+    {
+        if (jobs.TryGetValue(id, out var job))
+        {
+            return (job.ClientId == clientId ? job : null, null);
+        }
+
+        return store.Shared ? Adopt(id, clientId) : (null, null);
+    }
+
+    /// <summary>Phase 160: whether this host holds the job in memory, whoever submitted it — the cluster's "is it here" question.</summary>
+    public bool Holds(Guid id) => jobs.ContainsKey(id);
+
+    /// <summary>
+    /// Phase 160 D3: a job this host does not hold, read from the shared archive. A finished one is served from there (its
+    /// window applied, as on load); an unfinished one whose member is gone was interrupted, and is failed — only if it is still
+    /// unfinished when the write lands, so a member that finished it meanwhile is believed. Either is then held here.
+    /// </summary>
+    private (TextJob? Job, string? RunningOn) Adopt(Guid id, string clientId)
+    {
+        // Twice at most: the second read is the record a member that just finished the job wrote.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (store.Find(id) is not { } found || found.Job.ClientId != clientId)
+            {
+                return (null, null);
+            }
+
+            var record = found.Job;
+            var now = clock.GetUtcNow();
+
+            if (TextJobStatus.IsTerminal(record.Status))
+            {
+                if ((record.CompletedAt ?? record.CreatedAt) < now.AddSeconds(-Options.RetentionSeconds))
+                {
+                    store.Delete(id);
+                    return (null, null);
+                }
+
+                return (Hold(TextJob.Restore(record, found.AnswerJson, now)), null);
+            }
+
+            if (OwnerAlive?.Invoke(found.Owner) == true)
+            {
+                // Running on a member that is alive: it answers for its job (the cluster passes the request there). Reaching
+                // here means it did not answer just now — its heartbeat is younger than the lease, so it is not gone yet.
+                return (null, found.Owner);
+            }
+
+            var failed = TextJob.Restore(record, null, now, stoppedOn: found.Owner);
+
+            if (store.FailIfUnfinished(failed.ToArchive()))
+            {
+                info?.Invoke($"Text job {id} was {record.Status} on '{found.Owner}', which is gone; failed it here, not sent again");
+                return (Hold(failed), null);
+            }
+        }
+
+        return (null, null);
+
+        TextJob Hold(TextJob job)
+        {
+            lock (admit)
+            {
+                return jobs.GetOrAdd(job.Id, job);
+            }
+        }
+    }
 
     public IReadOnlyList<TextJob> ForClient(string clientId) =>
         jobs.Values.Where(j => j.ClientId == clientId).OrderByDescending(j => j.CreatedAt).ToArray();
@@ -264,7 +343,21 @@ public sealed class TextJobBook
 
     public void Sweep()
     {
-        var cutoff = clock.GetUtcNow().AddSeconds(-Options.RetentionSeconds);
+        var now = clock.GetUtcNow();
+        var cutoff = now.AddSeconds(-Options.RetentionSeconds);
+
+        // 160: a shared archive also holds jobs of members that stopped, which nobody else sweeps. Once a minute is enough for a
+        // window measured in minutes, and keeps a database round trip off every five-second tick.
+        if (store.Shared && now - lastExpired >= TimeSpan.FromMinutes(1))
+        {
+            lastExpired = now;
+            var expired = store.Expire(cutoff, cutoff.AddSeconds(-(Options.QueueSeconds + Options.DeadlineSeconds)));
+
+            if (expired > 0)
+            {
+                info?.Invoke($"Deleted {expired} text job(s) from the shared archive past the window");
+            }
+        }
 
         foreach (var job in jobs.Values)
         {

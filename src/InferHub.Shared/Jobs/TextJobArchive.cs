@@ -24,14 +24,42 @@ public interface ITextJobArchive
 
     /// <summary>Forgets a job: its record and its answer.</summary>
     void Delete(Guid id);
+
+    /// <summary>
+    /// Phase 160: whether other hosts write here too — a coordinator cluster's Postgres. Only then is a job this host does not
+    /// hold worth looking up (<see cref="Find"/>), because only then can it exist somewhere this host can read.
+    /// </summary>
+    bool Shared => false;
+
+    /// <summary>Phase 160: a job by id, whoever wrote it, with its answer; null when there is none.</summary>
+    ArchivedElsewhere? Find(Guid id) => null;
+
+    /// <summary>
+    /// Phase 160 D3: writes <paramref name="failed"/> only while the stored job is still unfinished. False when it had already
+    /// ended — the member running it finished first, and its record is the truth.
+    /// </summary>
+    bool FailIfUnfinished(ArchivedTextJob failed) => false;
+
+    /// <summary>
+    /// Phase 160: deletes what nobody holds any more — finished before <paramref name="finishedBefore"/>, or still unfinished
+    /// though created before <paramref name="unfinishedBefore"/>, which no job lives long enough to be. A shared store needs it
+    /// because a member that stopped never sweeps its own jobs again.
+    /// </summary>
+    int Expire(DateTimeOffset finishedBefore, DateTimeOffset unfinishedBefore) => 0;
 }
+
+/// <summary>Phase 160: a job read from a shared archive, with the member that last wrote it and, if it succeeded, its answer.</summary>
+public sealed record ArchivedElsewhere(ArchivedTextJob Job, string Owner, string? AnswerJson);
 
 public static class TextJobPersistence
 {
     public const string None = "none";
     public const string File = "file";
 
-    public static bool IsKnown(string? value) => value is null || Normalise(value) is None or File;
+    /// <summary>Phase 160: a coordinator cluster's Postgres. The archive is the coordinator's (Npgsql is not this library's, rule 5).</summary>
+    public const string Postgres = "postgres";
+
+    public static bool IsKnown(string? value) => value is null || Normalise(value) is None or File or Postgres;
 
     public static string Normalise(string? value) => string.IsNullOrWhiteSpace(value) ? None : value.Trim().ToLowerInvariant();
 }

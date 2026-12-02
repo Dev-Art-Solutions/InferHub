@@ -26,6 +26,7 @@ namespace InferHub.Tests;
 public sealed class ClusterForwardingTests : IAsyncLifetime
 {
     private static readonly Guid JobOnPeerB = Guid.Parse("0b6a9a9e-0000-4000-8000-000000000132");
+    private static readonly Guid TextJobOnPeerB = Guid.Parse("0b6a9a9e-0000-4000-8000-000000000160");
 
     private readonly ConcurrentQueue<Seen> seenByB = new();
     private readonly TaskCompletionSource secondChunk = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -39,7 +40,8 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
         // hub-a holds no job and answers 404 to every job id; it is listed first, so a job lookup must go past it.
         peerA = await StartAsync(_ => { }, app => app.Run(context =>
         {
-            context.Response.StatusCode = context.Request.Path.StartsWithSegments("/api/images/jobs") ? 404 : 500;
+            context.Response.StatusCode = context.Request.Path.StartsWithSegments("/api/images/jobs")
+                || context.Request.Path.StartsWithSegments("/api/jobs") || context.Request.Path.StartsWithSegments("/v1/jobs") ? 404 : 500;
             return Task.CompletedTask;
         }));
 
@@ -57,6 +59,21 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
             {
                 context.Response.StatusCode = context.Request.Path.Value!.Contains(JobOnPeerB.ToString()) ? 200 : 404;
                 await context.Response.WriteAsync("job on hub-b");
+                return;
+            }
+
+            if (context.Request.Path.StartsWithSegments("/api/jobs") || context.Request.Path.StartsWithSegments("/v1/jobs"))
+            {
+                if (HttpMethods.IsPost(context.Request.Method))
+                {
+                    context.Response.StatusCode = 202;
+                    context.Response.Headers.Location = $"/api/jobs/{TextJobOnPeerB}";
+                    await context.Response.WriteAsync("text job accepted on hub-b");
+                    return;
+                }
+
+                context.Response.StatusCode = context.Request.Path.Value!.Contains(TextJobOnPeerB.ToString()) ? 200 : 404;
+                await context.Response.WriteAsync("text job on hub-b");
                 return;
             }
 
@@ -192,6 +209,57 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
         Assert.Equal(1, counted[("hub-b", "missing")]);
         Assert.Equal(1, counted[("hub-b", "served")]);
     }
+
+    [Theory]
+    [InlineData("/api/jobs")]
+    [InlineData("/v1/jobs")]
+    public async Task ATextJobForAModelOnlyAnotherMembersNodesHoldIsSubmittedThere(string prefix)
+    {
+        // 160 D1: the model is the job's request.model — a top-level one would never be there, so before 160 this stayed here.
+        using var response = await client.SendAsync(Job("peer-model", prefix));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("hub-b", response.Headers.GetValues(ClusterForwardingMiddleware.ForwardedToHeader).Single());
+        Assert.Equal($"/api/jobs/{TextJobOnPeerB}", response.Headers.Location!.OriginalString);
+
+        var seen = Assert.Single(seenByB);
+        Assert.Equal(("POST", prefix, "hub-m"), (seen.Method, seen.PathAndQuery, seen.ForwardedBy));
+        Assert.Contains("\"peer-model\"", seen.Body);
+    }
+
+    [Theory]
+    [InlineData("local-model")]
+    [InlineData("nobody-has-it")]
+    public async Task ATextJobThisMembersNodesCanRunOrNobodyCanStaysHere(string model)
+    {
+        using var response = await client.SendAsync(Job(model, "/api/jobs"));
+
+        Assert.Equal("hub-m", response.Headers.GetValues("X-Served-Here").Single());
+        Assert.Empty(seenByB);
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/jobs/{0}")]
+    [InlineData("GET", "/api/jobs/{0}/result")]
+    [InlineData("GET", "/v1/jobs/{0}/events")]
+    [InlineData("DELETE", "/api/jobs/{0}")]
+    public async Task ATextJobIdThisMemberNeverIssuedIsFoundOnTheMemberThatHoldsIt(string method, string path)
+    {
+        using var held = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), string.Format(path, TextJobOnPeerB)));
+        Assert.Equal(HttpStatusCode.OK, held.StatusCode);
+        Assert.Equal("text job on hub-b", await held.Content.ReadAsStringAsync());
+        Assert.Equal("hub-b", held.Headers.GetValues(ClusterForwardingMiddleware.ForwardedToHeader).Single());
+
+        // Nobody holds it: this member answers — its own 404, or (160 D3) the cluster's Postgres.
+        using var nowhere = await client.SendAsync(new HttpRequestMessage(new HttpMethod(method), string.Format(path, Guid.NewGuid())));
+        Assert.Equal("hub-m", nowhere.Headers.GetValues("X-Served-Here").Single());
+    }
+
+    private static HttpRequestMessage Job(string model, string prefix)
+        => new(HttpMethod.Post, prefix)
+        {
+            Content = new StringContent($"{{\"kind\":\"chat\",\"request\":{{\"model\":\"{model}\",\"messages\":[]}}}}", Encoding.UTF8, "application/json")
+        };
 
     private static HttpRequestMessage Chat(string model, string path = "/api/chat")
         => new(HttpMethod.Post, path) { Content = new StringContent($"{{\"model\":\"{model}\",\"stream\":true}}", Encoding.UTF8, "application/json") };

@@ -1,7 +1,7 @@
 # InferHub.Coordinator/Cluster — agent context
 
 **Scope: `src/InferHub.Coordinator/Cluster/`.** The multi-coordinator lease, the split-brain fence,
-the standby's refusal set and the signals a load balancer in front of two hubs needs.
+the standby's refusal set and the signals a load balancer in front of two hubs needs; since 160, text jobs across members.
 
 > **Read the root `CLAUDE.md` first**, then `src/InferHub.Coordinator/CLAUDE.md` — this is a subtree
 > of that host and every rule there still binds.
@@ -182,3 +182,51 @@ renew interval.
 behind a balancer can reach each member's limits. Job lists, the relay's cache and supply, priority. Models a node
 serves as a tool (voices, image models) are capabilities, not advertised models, so they are not passed on. Corpus
 failover would promote a standby whose owner is on another member, so it is refused at startup with active-active.
+
+### Phase 160 (a text job is found on any member, and outlives the member that ran it)
+
+`ClusterForwardingMiddleware` (text job submits and ids), `ClusterRoleMiddleware` (`/api/jobs`), `Services/PostgresTextJobArchive.cs`,
+and the miss path in `src/InferHub.Shared/Jobs/TextJobBook.cs`. User-picked from what 150 and 157 named as not done: "in a cluster a
+job lives on the hub that accepted it". The job itself is 150/157/159's, in `src/InferHub.Coordinator/Services/CLAUDE.md`.
+
+**D1, load-bearing — a text job is passed on and found exactly as an image job is (132 D3–D4).** A submit to `/api/jobs` or
+`/v1/jobs` names its model at `request.model`, so the middleware reads it there; a job for a model no node of this member holds and
+a live member advertises goes there, once, as the client, and the `202` with its `Location` comes back. `GET`/`DELETE` of a
+`/api/jobs/{id}…` or `/v1/jobs/{id}…` this member does not hold (`TextJobRegistry.Holds`, memory only) goes to each member in turn
+until one does not answer 404. The job then lives — runs, is cancelled, is kept — on the member that accepted it. **Found in 160**:
+before it, a job for a model only another member's nodes held waited out its 503s for `Jobs:QueueSeconds` and failed, while the
+cluster could answer it. **Considered and rejected: choosing the member through the shared store** — that is a scheduler, and D3
+of 132 sends a request elsewhere only when this member's nodes cannot serve it.
+
+**D2 — `Jobs:Persistence=postgres` is rule 4's twelfth exception in the cluster's own database, and only there.** Table
+`text_jobs` in `Cluster:Schema` over `Cluster:ConnectionString` — the database the members already share for the lease and the
+identity record (131 D1), not a connection string of its own. The row is 157's record and answer plus the member that last wrote it
+(`owner`); there is no column a request could occupy (`ThereIsNoColumnARequestCouldOccupy`), so 157 D3 holds: an interrupted job is
+failed, never sent again. A member loads only its own rows at start (157 D2's window and cap on them); the sweep also expires the
+shared table once a minute — finished past the window, and unfinished rows older than `QueueSeconds + DeadlineSeconds` past it,
+which no job lives to be — because a member that stopped never sweeps its own again. The validator refuses `postgres` without
+`Cluster:Enabled`, and a solo node always (`JobsOptions.Problems(clusterPostgres)`). Like the file archive it never throws into a
+job: an unreachable database costs the archive, and a cluster that cannot reach it has fenced itself within a lease (32 D3).
+
+**D3 — a member asked for a job nobody holds reads the shared row: finished is served, unfinished on a member that is gone is
+failed.** `TextJobBook.Find` on a miss asks a *shared* archive (never a local one). Somebody else's job is the 404 it always was
+(25 D4); a finished one past the window is deleted, not served; a finished one is held here from then on. An unfinished one whose
+member is alive (`OwnerAlive`: a live peer in active-active) is its member's to answer for — D1 already asked it, so reaching here means it did not answer: a `503` + `Retry-After`
+(`job_elsewhere`) naming the member, never the 404 that tells a caller to give the job up. **Found live**: a member killed mid-job
+stays alive in the peer list for a lease (15 s), and the first build answered 404 for exactly that window. One whose member
+is not (in standby mode nobody else serves; a member that stopped heartbeating has fenced itself, 132 D1) becomes `failed` /
+`hub_restarted`, 503, naming that member — written by `UPDATE … WHERE status IN (queued, running)`, so six members failing one job
+have one winner and a member that finished it a moment earlier is believed (`TheConditionalFailHasOneWinnerAndNeverBeatsAFinish`).
+**Considered and rejected: a sweep that fails every dead member's jobs** — it needs a definition of "dead" the next member to
+boot can disagree with; asked when somebody asks, the answer is about the job they are holding.
+
+**D4 — a standby refuses `/api/jobs` as it refused `/v1/jobs`.** 32 D6's list carried `/v1` and so half the pair: a standby
+accepted a job on `/api/jobs` and waited out its 503s on a coordinator with no nodes. `/api/admin/jobs` stays served (32 D6).
+
+**Not done, named:** `GET /api/jobs` lists this member's jobs only (132 D6 — a merged list that drops a member that did not answer
+would lie quietly); an `Idempotency-Key` retry that reaches another member is a second job; image jobs stay per member (56 D5);
+a running job whose member stops is not resumed elsewhere (157 D3).
+
+Tests: `ClusterForwardingTests` (a submit on both prefixes passed on by `request.model`, ids found on four routes), `ClusterRoleTests`,
+`TextJobClusterTests` (Shared — the miss path over a stand-in archive, the sweep's expiry, the validator), `PostgresTextJobArchiveTests`
+(gated on `INFERHUB_TEST_POSTGRES` — two members over one database, the race, the expiry, the columns; an unreachable database ungated).

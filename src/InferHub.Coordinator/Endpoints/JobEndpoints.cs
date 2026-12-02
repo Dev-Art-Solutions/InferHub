@@ -57,7 +57,11 @@ public static class JobEndpoints
         app.MapGet(prefix, (HttpContext http, TextJobRegistry jobs) => Off(jobs, dialect) ?? Results.Json(
             new { jobs = jobs.ForClient(ClientOf(http)).Select(j => Describe(j, jobs)).ToArray() }, JsonOptions));
         app.MapGet(prefix + "/{id:guid}", (Guid id, HttpContext http, TextJobRegistry jobs) =>
-            Off(jobs, dialect) ?? (jobs.Find(id, ClientOf(http)) is { } job ? Results.Json(Describe(job, jobs), JsonOptions) : NotFound(id, dialect)));
+            Off(jobs, dialect) ?? Get(id, http, jobs, dialect) switch
+            {
+                ({ } job, _) => Results.Json(Describe(job, jobs), JsonOptions),
+                (_, var missing) => missing!
+            });
         app.MapGet(prefix + "/{id:guid}/result", (Guid id, HttpContext http, TextJobRegistry jobs) => Result(id, http, jobs, dialect));
         app.MapGet(prefix + "/{id:guid}/events", (Guid id, HttpContext http, TextJobRegistry jobs, CancellationToken cancellationToken) =>
             EventsAsync(id, http, jobs, dialect, cancellationToken));
@@ -69,6 +73,29 @@ public static class JobEndpoints
     private static IResult? Off(TextJobRegistry jobs, string? dialect) => jobs.Enabled
         ? null
         : Error(StatusCodes.Status404NotFound, $"jobs are off on this hub ({JobsOptions.SectionName}:{nameof(JobsOptions.Enabled)})", dialect);
+
+    /// <summary>
+    /// The caller's job, or what to answer instead: the 404 of an id that never existed, or (160 D3) a 503 when it runs on a
+    /// cluster member that is alive and did not answer just now — a 404 there would tell the caller to give the job up.
+    /// </summary>
+    private static (TextJob? Job, IResult? Missing) Get(Guid id, HttpContext http, TextJobRegistry jobs, string? dialect)
+    {
+        var (job, runningOn) = jobs.Lookup(id, ClientOf(http));
+
+        if (job is not null)
+        {
+            return (job, null);
+        }
+
+        if (runningOn is null)
+        {
+            return (null, NotFound(id, dialect));
+        }
+
+        http.Response.Headers.RetryAfter = "5";
+        return (null, Error(StatusCodes.Status503ServiceUnavailable,
+            $"job '{id}' runs on coordinator '{runningOn}', which did not answer just now; ask again", dialect, "job_elsewhere"));
+    }
 
     private static IResult NotFound(Guid id, string? dialect) =>
         Error(StatusCodes.Status404NotFound, $"job '{id}' not found", dialect, code: "job_not_found");
@@ -178,9 +205,11 @@ public static class JobEndpoints
             return off;
         }
 
-        if (jobs.Find(id, ClientOf(http)) is not { } job)
+        var (job, missing) = Get(id, http, jobs, routeDialect);
+
+        if (job is null)
         {
-            return NotFound(id, routeDialect);
+            return missing!;
         }
 
         // A job answers in the shape it was submitted in, whichever prefix asks.
@@ -216,9 +245,11 @@ public static class JobEndpoints
             return off;
         }
 
-        if (jobs.Find(id, ClientOf(http)) is not { } job)
+        var (job, missing) = Get(id, http, jobs, dialect);
+
+        if (job is null)
         {
-            return NotFound(id, dialect);
+            return missing!;
         }
 
         if (job.IsTerminal)
@@ -242,9 +273,11 @@ public static class JobEndpoints
             return;
         }
 
-        if (jobs.Find(id, ClientOf(http)) is not { } job)
+        var (job, missing) = Get(id, http, jobs, dialect);
+
+        if (job is null)
         {
-            await NotFound(id, dialect).ExecuteAsync(http);
+            await missing!.ExecuteAsync(http);
             return;
         }
 

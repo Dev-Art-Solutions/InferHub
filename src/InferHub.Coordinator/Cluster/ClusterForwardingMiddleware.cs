@@ -7,7 +7,8 @@ namespace InferHub.Coordinator.Cluster;
 /// <summary>
 /// Phase 132 D3–D4. In an active-active cluster each node is connected to one member, so a request can arrive at a member
 /// none of whose nodes hold the model it asks for. This passes such a request to a member whose nodes do, and streams the
-/// answer back unchanged; and a job id this member never issued is looked for on the others.
+/// answer back unchanged; and a job id this member never issued is looked for on the others. Phase 160: text jobs too — a
+/// submit to <c>/api/jobs</c> or <c>/v1/jobs</c> names its model at <c>request.model</c>, and their ids are found as image ids are.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -51,10 +52,14 @@ internal sealed class ClusterForwardingMiddleware(
         "/api/chat",
         "/api/embed",
         "/api/embeddings",
-        "/api/images/jobs"
+        "/api/images/jobs",
+        "/api/jobs"
     ];
 
-    private const string JobsPrefix = "/api/images/jobs";
+    private const string ImageJobsPrefix = "/api/images/jobs";
+
+    /// <summary>Phase 160: the two prefixes text jobs are served under (157 D4).</summary>
+    private static readonly string[] TextJobPrefixes = ["/api/jobs", "/v1/jobs"];
 
     private static readonly HashSet<string> HopByHop = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -73,9 +78,9 @@ internal sealed class ClusterForwardingMiddleware(
             return;
         }
 
-        if (JobId(context.Request) is { } jobId)
+        if (JobId(context.Request) is { } job)
         {
-            await JobAsync(context, jobId);
+            await JobAsync(context, job.Id, job.Text);
             return;
         }
 
@@ -97,12 +102,16 @@ internal sealed class ClusterForwardingMiddleware(
     /// <summary>
     /// D4: <c>GET</c>/<c>DELETE /api/images/jobs/{id}…</c> for an id this member does not hold goes to each other member in turn
     /// until one does. A client behind a balancer polls whichever member it reaches; the job lives where it was submitted.
+    /// 160: the same for a text job's id. When no member has it, this one answers — from the cluster's Postgres, under
+    /// <c>Jobs:Persistence=postgres</c>, if the member that ran it is gone.
     /// </summary>
-    private async Task JobAsync(HttpContext context, Guid id)
+    private async Task JobAsync(HttpContext context, Guid id, bool text)
     {
-        var jobs = context.RequestServices.GetService<ImageJobRegistry>();
+        var held = text
+            ? context.RequestServices.GetService<TextJobRegistry>()?.Holds(id) == true
+            : context.RequestServices.GetService<ImageJobRegistry>() is not { } imageJobs || imageJobs.Store.Peek(id) is not null;
 
-        if (jobs is null || jobs.Store.Peek(id) is not null)
+        if (held)
         {
             await next(context);
             return;
@@ -119,17 +128,23 @@ internal sealed class ClusterForwardingMiddleware(
         await next(context);
     }
 
-    private static Guid? JobId(HttpRequest request)
+    private static (Guid Id, bool Text)? JobId(HttpRequest request)
     {
-        if (!(HttpMethods.IsGet(request.Method) || HttpMethods.IsDelete(request.Method))
-            || !request.Path.StartsWithSegments(JobsPrefix, out var rest)
-            || !rest.HasValue)
+        if (!(HttpMethods.IsGet(request.Method) || HttpMethods.IsDelete(request.Method)))
         {
             return null;
         }
 
-        var segment = rest.Value!.TrimStart('/').Split('/')[0];
-        return Guid.TryParse(segment, out var id) ? id : null;
+        foreach (var (prefix, text) in TextJobPrefixes.Select(p => (p, true)).Append((ImageJobsPrefix, false)))
+        {
+            if (request.Path.StartsWithSegments(prefix, out var rest) && rest.HasValue
+                && Guid.TryParse(rest.Value!.TrimStart('/').Split('/')[0], out var id))
+            {
+                return (id, text);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The <c>model</c> of a JSON POST to a model route, with the body left readable from the start.</summary>
@@ -150,8 +165,18 @@ internal sealed class ClusterForwardingMiddleware(
         try
         {
             using var document = await JsonDocument.ParseAsync(request.Body, cancellationToken: context.RequestAborted);
-            return document.RootElement.ValueKind is JsonValueKind.Object
-                   && document.RootElement.TryGetProperty("model", out var model)
+            var root = document.RootElement;
+
+            // 160: a text job's submit carries the request it runs, and the model is that request's (157 D4's body shape).
+            if (TextJobPrefixes.Any(prefix => request.Path.Equals(prefix, StringComparison.OrdinalIgnoreCase))
+                && root.ValueKind is JsonValueKind.Object
+                && root.TryGetProperty("request", out var job))
+            {
+                root = job;
+            }
+
+            return root.ValueKind is JsonValueKind.Object
+                   && root.TryGetProperty("model", out var model)
                    && model.ValueKind is JsonValueKind.String
                 ? model.GetString()
                 : null;

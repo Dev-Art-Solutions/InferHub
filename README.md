@@ -244,6 +244,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 156 | [A node with no language engine still offers its tools](#a-node-with-no-language-engine-still-offers-its-tools-v3117) — a `:tools` or `:diffusion` node with no Ollama tells the hub what its tools do, and the hub sends them work while the language engine is down (done) | `v3.117.0` |
 | 158 | [Retry a text job without starting another](#retry-a-text-job-without-starting-another-v3119) — `Idempotency-Key` gives a repeated submit the original job ID on either text job endpoint (done) | `v3.119.0` |
 | 159 | [Text jobs on a node with no coordinator](#text-jobs-on-a-node-with-no-coordinator-v3120) — `/api/jobs` and `/v1/jobs` on a solo node, with the coordinator's own code: persistence, `Idempotency-Key` and both dialects (done) | `v3.120.0` |
+| 160 | [Text jobs across a coordinator cluster](#text-jobs-across-a-coordinator-cluster-v3121) — active-active members pass a job on and find its id on any member; `Jobs:Persistence=postgres` keeps jobs in the cluster's Postgres, so a finished answer outlives the member that ran it; a standby refuses `/api/jobs` (done) | `v3.121.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1697,6 +1698,32 @@ What differs on a node:
 - **One owner.** Every job on the box belongs to the same caller, and `GET /api/jobs` lists them all;
   there is no `/api/admin/jobs`.
 - The `Jobs:` section is the coordinator's, with the same defaults.
+
+#### Text jobs across a coordinator cluster (v3.121+)
+
+With [active-active coordinators](#active-active-every-coordinator-serves-v392) behind a load balancer, a job is
+submitted on one member and polled on whichever one the balancer picks next:
+
+- **A job goes where the model is.** A submit to `/api/jobs` or `/v1/jobs` for a model no node of this member holds,
+  and another member's nodes do, is passed to that member once; the `202` comes back with
+  `X-InferHub-Forwarded-To` and a `Location` any member answers.
+- **Its id works on any member.** `GET` / `DELETE` of `/api/jobs/{id}` or `/v1/jobs/{id}` — the status, `/result`,
+  `/events` — on a member that does not hold the job is passed to the one that does.
+- **`Jobs:Persistence=postgres`** keeps each job's record and a finished job's answer in the cluster's own Postgres
+  (`Cluster:ConnectionString`, table `text_jobs` in `Cluster:Schema`) for `RetentionSeconds`. Any member then
+  reads a finished answer after the member that ran it has gone. A job that was running on a member that stopped
+  comes back `failed` with code `hub_restarted`, naming that member, and is not sent again (the request is never
+  stored). For the few seconds before the cluster notices a member is gone, asking for its job is a `503` with
+  `Retry-After` and code `job_elsewhere`, not a 404. `postgres` is refused at startup without `Cluster:Enabled`.
+
+```jsonc
+"Jobs": { "Persistence": "postgres" },
+"Cluster": { "Enabled": true, "Mode": "active-active", "InstanceId": "hub-a", "AdvertiseUrl": "http://hub-a:8080/" }
+```
+
+In standby mode, a standby now refuses `/api/jobs` (as it refused `/v1/jobs`), and with `postgres` a promoted
+standby answers for the old active's jobs. **Still per member:** `GET /api/jobs` lists this member's jobs, and an
+`Idempotency-Key` retry that reaches another member starts a second job.
 
 ### A long context kept on the card, in RAM and on disk (v3.106+)
 
@@ -6798,8 +6825,9 @@ Put a load balancer in front of all members; any of them answers any request.
   needs the same `Auth` section), and the answer streams back. The response carries `X-InferHub-Forwarded-To`. A model
   this member's nodes hold is always served here. `/v1/models` and `/api/tags` list what the other members serve too,
   within the caller's [organisation](#organisations-and-the-grants-between-them-v390).
-- **Jobs.** A job id this member did not issue (`/api/images/jobs/{id}`) is looked for on the others, so a client
-  behind a balancer can poll any member.
+- **Jobs.** A job id this member did not issue (`/api/images/jobs/{id}`, and since v3.121 `/api/jobs/{id}` and
+  `/v1/jobs/{id}`) is looked for on the others, so a client behind a balancer can poll any member. Text jobs can also
+  be kept in the cluster's Postgres ([v3.121](#text-jobs-across-a-coordinator-cluster-v3121)).
 - **Certificates.** Every member issues tokens, enrolls and revokes; a node revoked on one member is dropped by the
   member it is connected to within a few seconds.
 - **Failure.** A member that cannot write its heartbeat to the database within `LeaseTtlSeconds` stops serving and

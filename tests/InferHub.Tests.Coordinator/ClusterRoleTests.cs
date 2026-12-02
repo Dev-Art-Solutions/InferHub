@@ -22,6 +22,10 @@ public class ClusterRoleTests
     // The node hub too: this is where node failover is enforced, because an exception from
     // NodeHub.OnConnectedAsync does not fail the client's StartAsync.
     [InlineData("/hubs/node/negotiate")]
+    // Phase 160 D4: a text job runs on the fleet a standby does not have — both prefixes, and a read of one too.
+    [InlineData("/api/jobs")]
+    [InlineData("/api/jobs/0b6a9a9e-0000-4000-8000-000000000160/result")]
+    [InlineData("/v1/jobs")]
     public async Task AStandbyRefusesWork(string path)
     {
         var response = await InvokeAsync(Standby(), path);
@@ -38,6 +42,7 @@ public class ClusterRoleTests
     [InlineData("/api/tags")]
     [InlineData("/metrics")]
     [InlineData("/api/admin/nodes")]
+    [InlineData("/api/admin/jobs")]
     [InlineData("/status.html")]
     public async Task AStandbyStillServesOperationalRoutes(string path)
     {

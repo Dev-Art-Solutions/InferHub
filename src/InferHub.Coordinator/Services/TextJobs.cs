@@ -1,3 +1,4 @@
+using InferHub.Coordinator.Cluster;
 using InferHub.Coordinator.Endpoints;
 using InferHub.Coordinator.Observability;
 using InferHub.Shared.Contracts;
@@ -6,10 +7,13 @@ using Microsoft.Extensions.Options;
 
 namespace InferHub.Coordinator.Services;
 
-public sealed class JobsOptionsValidator : IValidateOptions<JobsOptions>
+/// <summary>Phase 160: <c>postgres</c> is accepted only where there is a cluster's database to keep jobs in.</summary>
+public sealed class JobsOptionsValidator(IOptions<ClusterOptions>? cluster = null) : IValidateOptions<JobsOptions>
 {
     public ValidateOptionsResult Validate(string? name, JobsOptions options) =>
-        options.Problems() is { Count: > 0 } failures ? ValidateOptionsResult.Fail(failures) : ValidateOptionsResult.Success;
+        options.Problems(clusterPostgres: cluster?.Value.Enabled == true) is { Count: > 0 } failures
+            ? ValidateOptionsResult.Fail(failures)
+            : ValidateOptionsResult.Success;
 }
 
 /// <summary>
@@ -63,14 +67,19 @@ public sealed class TextJobRegistry(
     ILogger<TextJobRegistry> logger,
     ShardPeerPublisher? groups = null,
     TimeProvider? time = null,
-    ITextJobArchive? archive = null)
+    ITextJobArchive? archive = null,
+    ClusterPeers? peers = null)
 {
-    // 159: the store, the caps, the archive and the window are the shared book's, as a solo node's are.
-    private readonly TextJobBook book = new(options.Value, archive, time, "hub", message => logger.LogInformation("{Message}", message));
+    // 159: the store, the caps, the archive and the window are the shared book's, as a solo node's are. 160: a member of an
+    // active-active cluster is alive while it heartbeats; in standby mode nobody else serves, so nobody else is.
+    private readonly TextJobBook book = new(options.Value, archive, time, "hub", message => logger.LogInformation("{Message}", message))
+    {
+        OwnerAlive = peers is null ? null : owner => peers.Live.Any(peer => string.Equals(peer.Instance, owner, StringComparison.Ordinal))
+    };
 
     private TimeProvider clock => book.Clock;
 
-    /// <summary><c>none</c> or <c>file</c>, as the console and <c>/api/admin/jobs</c> report it.</summary>
+    /// <summary><c>none</c>, <c>file</c> or <c>postgres</c>, as the console and <c>/api/admin/jobs</c> report it.</summary>
     public string Persistence => book.Persistence;
 
     public JobsOptions Options => options.Value;
@@ -111,6 +120,12 @@ public sealed class TextJobRegistry(
     }
 
     public TextJob? Find(Guid id, string clientId) => book.Find(id, clientId);
+
+    /// <summary>Phase 160: <see cref="Find"/>, or the live cluster member a job runs on that did not answer.</summary>
+    public (TextJob? Job, string? RunningOn) Lookup(Guid id, string clientId) => book.Lookup(id, clientId);
+
+    /// <summary>Phase 160: whether this member runs or holds the job, whoever submitted it — memory only, so it costs nothing.</summary>
+    public bool Holds(Guid id) => book.Holds(id);
 
     public IReadOnlyList<TextJob> ForClient(string clientId) => book.ForClient(clientId);
 

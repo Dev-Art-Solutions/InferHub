@@ -279,7 +279,7 @@ when the status is asked: ready or why not, and per member its layers and `sentM
 same as the `detail` of its `preparing` reports. Nothing new is measured.
 
 **Not done, named:** solo mode has no `/api/jobs` (404; **served since 159**); `/v1` has no job dialect (**since 157**); retrieval headers on a submit are a 400, not
-applied; in a cluster (132) a job lives on the hub that accepted it; no `/metrics` series and no `/api/status` block (the
+applied; in a cluster (132) a job lives on the hub that accepted it (**since 160 any member finds it and passes a submit on**, `src/InferHub.Coordinator/Cluster/CLAUDE.md`); no `/metrics` series and no `/api/status` block (the
 console's Jobs panel reads `/api/admin/jobs`).
 
 Tests: `TextJobTests` (Coordinator — the real `InferenceCore` and queue: the 503 wait, pieces to answer, the node's error piece,
@@ -400,7 +400,8 @@ sent once; what a caller loses is a resubmit, and it is told so.
 when the chat-completion object is the one every OpenAI SDK already reads.
 
 **Not done, named:** solo mode still has no jobs (**it has since 159**, below); in a cluster (132) each hub keeps its own archive and a promoted standby
-answers 404 for the old primary's jobs (56 D5's line); no `postgres`.
+answers 404 for the old primary's jobs (56 D5's line); no `postgres` (**since 160 `Jobs:Persistence=postgres` keeps them in the cluster's
+Postgres**, 160 D2–D3 in `src/InferHub.Coordinator/Cluster/CLAUDE.md`).
 
 Tests: `TextJobArchiveTests` (Coordinator — a second registry over the same directory: the answer back, an interrupted job
 failed and never dispatched, the window and the cap on load, delete and sweep unlink, the prompt on no file, a lost answer,

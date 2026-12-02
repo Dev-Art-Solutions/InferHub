@@ -25,7 +25,8 @@ public sealed class JobsOptions
     /// <summary>
     /// Phase 157: <c>none</c> (default — nothing is written, a restart loses every job) or <c>file</c> (a job's record, and a
     /// succeeded job's answer, survive a restart under <see cref="DataDirectory"/> for <see cref="RetentionSeconds"/>). The
-    /// request is never written: a job the restart interrupted comes back <c>failed</c> / <c>hub_restarted</c>.
+    /// request is never written: a job the restart interrupted comes back <c>failed</c> / <c>hub_restarted</c>. Phase 160:
+    /// <c>postgres</c>, on a coordinator cluster only — the same, in the cluster's own Postgres, so every member reads it.
     /// </summary>
     public string Persistence { get; set; } = TextJobPersistence.None;
 
@@ -39,7 +40,11 @@ public sealed class JobsOptions
     public int DeadlineSeconds { get; set; } = 3600;
 
     /// <summary>What is wrong with these values, one sentence each. Each host's validator reports them (38 D3: validators stay per host).</summary>
-    public IReadOnlyList<string> Problems()
+    /// <param name="clusterPostgres">
+    /// Phase 160: true on a coordinator that runs as a cluster, the one place <c>postgres</c> means something — its members
+    /// share a database. A solo node and a lone coordinator refuse it rather than quietly keeping nothing.
+    /// </param>
+    public IReadOnlyList<string> Problems(bool clusterPostgres = false)
     {
         var failures = new List<string>();
 
@@ -60,7 +65,12 @@ public sealed class JobsOptions
         // An unknown value must not quietly mean "none": the next restart would drop every job somebody meant to keep.
         if (!TextJobPersistence.IsKnown(Persistence))
         {
-            failures.Add($"{SectionName}:{nameof(Persistence)} must be 'none' or 'file' (got '{Persistence}').");
+            failures.Add($"{SectionName}:{nameof(Persistence)} must be 'none', 'file' or 'postgres' (got '{Persistence}').");
+        }
+        else if (TextJobPersistence.Normalise(Persistence) == TextJobPersistence.Postgres && !clusterPostgres)
+        {
+            failures.Add($"{SectionName}:{nameof(Persistence)}=postgres keeps jobs in a coordinator cluster's Postgres "
+                + "(Cluster:Enabled and Cluster:ConnectionString); here it is 'none' or 'file'.");
         }
 
         return failures;
@@ -133,7 +143,11 @@ public sealed class TextJob
     /// Phase 157: a job read back from the archive. A finished one is what it was; one the restart interrupted is
     /// <c>failed</c> / <c>hub_restarted</c> and says why it was not sent again (157 D3).
     /// </summary>
-    public static TextJob Restore(ArchivedTextJob record, string? answerJson, DateTimeOffset now)
+    /// <param name="stoppedOn">
+    /// Phase 160: the cluster member that was running it, when another member reads it back — the sentence then names that
+    /// member rather than saying this server restarted. The code is <c>hub_restarted</c> either way.
+    /// </param>
+    public static TextJob Restore(ArchivedTextJob record, string? answerJson, DateTimeOffset now, string? stoppedOn = null)
     {
         var job = new TextJob(record.Id, record.ClientId, record.Kind, record.Model, record.CreatedAt, record.Dialect ?? TextJobDialect.Ollama)
         {
@@ -156,7 +170,10 @@ public sealed class TextJob
             job.CompletedAt = now;
             job.ErrorStatus = 503;
             job.ErrorCode = TextJobStatus.HubRestarted;
-            job.ErrorMessage = $"the server restarted while this job was {record.Status}; it was not sent again, because the server "
+            job.ErrorMessage = (stoppedOn is null
+                    ? $"the server restarted while this job was {record.Status}"
+                    : $"the coordinator '{stoppedOn}' that ran this job stopped while it was {record.Status}")
+                + "; it was not sent again, because the server "
                 + (job.Idempotency is null ? "keeps no copy of a request — submit it again"
                     : "keeps no copy of a request — submit it with a new Idempotency-Key to start a new job");
             job.RetryAfterSeconds = 1;
