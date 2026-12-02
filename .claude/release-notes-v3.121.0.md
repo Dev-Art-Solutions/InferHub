@@ -50,7 +50,16 @@ every half second, to have a job still running when a coordinator is killed.
 
 ## Checked on the published image
 
-(below, after the tag)
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.121.0` (revision `86a5553`), two containers `hub-a` and `hub-b` on one
+Docker network, active-active over a Postgres 16 container with `Jobs__Persistence=postgres` and an API key; the same two nodes
+(Ollama `smollm:135m` and the slow stub) connected to `hub-b` only:
+
+- Both jobs submitted on `hub-a`: `202`, `X-InferHub-Forwarded-To: hub-b`. The finished answer read through `hub-a`, passed on.
+- `docker kill p160-hub-b` while the slow job ran: at once `503 job_elsewhere` (`Retry-After: 5`), after the lease `503
+  hub_restarted` naming `hub-b`; the finished answer read from `hub-a` alone, from the table. Rows afterwards: `hub-b`
+  `succeeded`, `hub-a` `failed`. No record held the prompt.
+
+Only the coordinator image changed; the nodes were built from the same commit.
 
 ## Tests
 
