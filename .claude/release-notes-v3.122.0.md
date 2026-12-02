@@ -50,6 +50,19 @@ A coordinator and a node built from source, on this machine's Ollama, driven by 
 - `batches.list(limit=2)` paged with `has_more: true`; the SDK's typed models read every object without complaint.
 - `grep` of both processes' logs for the prompts: nothing. Accepted and finished lines name the batch, the count and the client.
 
+## Checked on the published image
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.122.0` (revision `3493281`) in Docker with an API key, a node built from
+source on the host's Ollama, the same SDK script with the key:
+
+- 12 chat lines and one missing model: `completed` in 3.0 s, 12 answers (`'2'`, `'4'`, `'6'`, `'8'` …) and one 404; 5 embedding
+  lines: 384 dimensions each; the bad file: `failed`, `mismatched_endpoint` on line 1; 20 long stories cancelled: 3 kept, 17
+  `batch_cancelled`; the list paged.
+- `/v1/batches` without the key: 401.
+- After the upload, `/tmp` in the container held no `ASPNETCORE_*` file, and `find /` found none anywhere; the container's log
+  named the batches and their counts and no prompt.
+- Container and image removed afterwards.
+
 ## Tests
 
 Suite: 3143 passed, 79 skipped (Postgres, Qdrant, Python, the plan folder). In the full parallel run three failed and passed
