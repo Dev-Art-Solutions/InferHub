@@ -74,7 +74,12 @@ public static class BatchEndpoints
             });
         });
         app.MapGet("/v1/batches/{id}", (string id, HttpContext http, BatchRegistry batches) =>
-            Off(batches) ?? (batches.Find(id, ClientOf(http)) is { } batch ? Json(BatchObject(batch)) : BatchNotFound(id)));
+            Off(batches) ?? (batches.Lookup(id, ClientOf(http)) switch
+            {
+                ({ } batch, _) => Json(BatchObject(batch)),
+                (null, { } member) => Elsewhere(http, id, member),
+                _ => BatchNotFound(id)
+            }));
         app.MapPost("/v1/batches/{id}/cancel", (string id, HttpContext http, BatchRegistry batches) =>
         {
             if (Off(batches) is { } off)
@@ -82,9 +87,11 @@ public static class BatchEndpoints
                 return off;
             }
 
-            if (batches.Find(id, ClientOf(http)) is not { } batch)
+            var (batch, member) = batches.Lookup(id, ClientOf(http));
+
+            if (batch is null)
             {
-                return BatchNotFound(id);
+                return member is null ? BatchNotFound(id) : Elsewhere(http, id, member);
             }
 
             if (batch.IsTerminal)
@@ -101,7 +108,8 @@ public static class BatchEndpoints
             enabled = batches.Enabled,
             storedBytes = batches.StoredBytes,
             maxStoredBytes = batches.Options.MaxStoredBytes,
-            persistence = "none",
+            persistence = batches.Persistence,
+            retentionSeconds = batches.Options.RetentionSeconds,
             batches = batches.All().Select(b => BatchObject(b, withClient: true)).ToArray()
         }, Wire));
 
@@ -119,6 +127,13 @@ public static class BatchEndpoints
     private static IResult FileNotFound(string id) => Error(404, $"file '{id}' not found", "file_id", "file_not_found");
 
     private static IResult BatchNotFound(string id) => Error(404, $"batch '{id}' not found", "batch_id", "batch_not_found");
+
+    /// <summary>Phase 162 D4: running on a member that is alive and did not answer just now — "try again", never the 404 that says give it up.</summary>
+    private static IResult Elsewhere(HttpContext http, string id, string member)
+    {
+        http.Response.Headers.RetryAfter = "5";
+        return Error(503, $"batch '{id}' runs on cluster member '{member}', which did not answer just now; ask again", "batch_id", "batch_elsewhere");
+    }
 
     private static IResult Error(int status, string message, string? param = null, string? code = null)
     {

@@ -230,3 +230,6 @@ a running job whose member stops is not resumed elsewhere (157 D3).
 Tests: `ClusterForwardingTests` (a submit on both prefixes passed on by `request.model`, ids found on four routes), `ClusterRoleTests`,
 `TextJobClusterTests` (Shared — the miss path over a stand-in archive, the sweep's expiry, the validator), `PostgresTextJobArchiveTests`
 (gated on `INFERHUB_TEST_POSTGRES` — two members over one database, the race, the expiry, the columns; an unreachable database ungated).
+
+> **Phase 162 (batches in the cluster's Postgres)** — `Batches:Persistence=postgres`, tables `batches`, `batch_answers`, `batch_files`, a
+> dead member's batch ended by the member asked for it, with 160 D3's conditional fail as the claim: `src/InferHub.Coordinator/Services/CLAUDE.md` 162 D3–D4.

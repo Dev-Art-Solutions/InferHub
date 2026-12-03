@@ -194,9 +194,23 @@ builder.Services.AddSingleton<InferHub.Shared.Jobs.ITextJobArchive>(sp =>
 builder.Services.AddSingleton<TextJobRegistry>(sp => ActivatorUtilities.CreateInstance<TextJobRegistry>(sp, sp.GetRequiredService<ShardPeerPublisher>()));
 builder.Services.AddHostedService<TextJobSweeper>();
 
-// Phase 161: OpenAI's Batch API — /v1/files and /v1/batches, in memory and bounded (Batches:MaxStoredBytes); nothing is written.
+// Phase 161: OpenAI's Batch API — /v1/files and /v1/batches, in memory and bounded (Batches:MaxStoredBytes). Phase 162:
+// Batches:Persistence=file|postgres keeps a batch's record, its answers and its output files — never the input file.
 builder.Services.AddOptions<BatchesOptions>().Bind(builder.Configuration.GetSection(BatchesOptions.SectionName)).ValidateOnStart();
 builder.Services.AddSingleton<Microsoft.Extensions.Options.IValidateOptions<BatchesOptions>, BatchesOptionsValidator>();
+builder.Services.AddSingleton<IBatchArchive>(sp =>
+{
+    var settings = sp.GetRequiredService<IOptions<BatchesOptions>>().Value;
+    var archiveLogger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("InferHub.Batches.Archive");
+
+    return BatchPersistence.Normalise(settings.Persistence) switch
+    {
+        BatchPersistence.Postgres => new PostgresBatchArchive(
+            sp.GetRequiredService<IOptions<ClusterOptions>>().Value, sp.GetRequiredService<IClusterMembership>().InstanceId, archiveLogger),
+        BatchPersistence.File => new FileBatchArchive(settings.DataDirectory, (message, ex) => archiveLogger.LogWarning(ex, "{Message}", message)),
+        _ => NoBatchArchive.Instance
+    };
+});
 builder.Services.AddSingleton<BatchRegistry>();
 builder.Services.AddHostedService<BatchSweeper>();
 builder.Services.AddSingleton<ThroughputTracker>();

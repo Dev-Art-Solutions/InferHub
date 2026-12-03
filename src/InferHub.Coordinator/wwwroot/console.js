@@ -1236,6 +1236,62 @@
   setInterval(() => loadJobs().catch(() => {}), 3000);
   loadJobs().catch(() => {});
 
+  // ------------------------------------------------------------------ batches (phase 162)
+
+  const batchPill = (status) => {
+    const cls = status === "completed" ? "pill-ok"
+      : status === "in_progress" || status === "finalizing" || status === "validating" ? "pill-warn"
+        : status === "cancelling" || status === "cancelled" || status === "expired" ? "pill-muted" : "pill-err";
+    return `<span class="pill ${cls}">${escapeHtml(status)}</span>`;
+  };
+
+  const renderBatches = (data) => {
+    const tbody = document.getElementById("batches");
+    const meta = document.getElementById("batches-meta");
+    if (!tbody) return;
+    if (!data.enabled) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty">Batches are off on this hub (Batches:Enabled).</td></tr>`;
+      if (meta) meta.textContent = "";
+      return;
+    }
+    const list = data.batches ?? [];
+    const unix = (t) => t ? new Date(t * 1000) : null;
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty">No batches. A client uploads a JSONL file to POST /v1/files and creates one with POST /v1/batches.</td></tr>`;
+    } else {
+      tbody.innerHTML = list.map(b => {
+        const counts = b.request_counts ?? {};
+        const ended = unix(b.completed_at ?? b.failed_at ?? b.expired_at ?? b.cancelled_at) ?? new Date();
+        const s = Math.max(0, Math.round((ended - unix(b.created_at)) / 1000));
+        const why = (b.errors?.data ?? []).slice(0, 1).map(e => `<div class="why">${escapeHtml(e.message ?? e.code ?? "")}</div>`).join("");
+        return `<tr class="${b.status === "failed" ? "row-error" : ""}">
+          <td><code>${escapeHtml(String(b.id).slice(0, 14))}</code></td>
+          <td>${escapeHtml(b.client ?? "")}</td>
+          <td><code>${escapeHtml(b.endpoint)}</code></td>
+          <td>${batchPill(b.status)}${why}</td>
+          <td>${counts.completed ?? 0} answered · ${counts.failed ?? 0} failed · of ${counts.total ?? 0}</td>
+          <td>${unix(b.created_at)?.toLocaleString() ?? ""}</td>
+          <td>${s >= 3600 ? `${(s / 3600).toFixed(1)} h` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`}</td>
+        </tr>`;
+      }).join("");
+    }
+    if (meta) {
+      const mib = (n) => `${((n ?? 0) / 1048576).toFixed(1)} MiB`;
+      const kept = data.persistence === "file" ? "on the hub's disk too (Batches:Persistence=file), surviving a restart"
+        : data.persistence === "postgres" ? "in the cluster's Postgres too (Batches:Persistence=postgres), readable from every member"
+          : "in memory only — a restart loses them (Batches:Persistence)";
+      meta.textContent = `${list.length} batch(es) · files ${mib(data.storedBytes)} of ${mib(data.maxStoredBytes)} · kept ${data.retentionSeconds ?? 0}s ${kept}. Input files are never written.`;
+    }
+  };
+
+  const loadBatches = async () => {
+    const res = await fetch("/api/admin/batches", { headers: adminHeaders() });
+    if (res.ok) renderBatches(await res.json());
+  };
+
+  setInterval(() => loadBatches().catch(() => {}), 5000);
+  loadBatches().catch(() => {});
+
   // ------------------------------------------------------------------ engines (phase 95)
 
   const engineStatePill = (engine) => {

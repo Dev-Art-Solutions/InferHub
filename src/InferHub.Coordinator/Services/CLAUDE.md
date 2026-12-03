@@ -483,10 +483,70 @@ time (a remote `image_url`, 29 D2) is that line's 400, not the batch's. `MaxActi
 answer 404; a `POST /v1/batches` whose `input_file_id` is not held here goes to the member that holds it (body rewound, as 132 D3's). Lists stay
 per member (132 D6); a standby refuses all of it already, under `/v1` (32 D6).
 
-**Not done, named:** persistence (D3 — deliberately); a solo node has no batches; no console panel and no `/metrics` series; `/v1/responses`
-lines; a batch's lines are not retried on another member when a member stops (the batch is lost with it, like everything in its memory).
+**Not done, named:** persistence (D3 — deliberately; **since 162 `Batches:Persistence` keeps the record, the answers and the output files, never the input**); a solo node has no batches; no console panel and no `/metrics` series (**both since 162**); `/v1/responses`
+lines; a batch's lines are not retried on another member when a member stops (the batch is lost with it, like everything in its memory; **since 162, under `postgres`, another member ends it with the answers it had**).
 
 Tests: `BatchTests` (Coordinator — the file check by line, a failed batch sends nothing, the files in the input's order, `Parallel`, a 503
 waited out, the window, a cancel, an embed metered to its submitter, tenancy, the storage cap, retention, the log, the validator),
 `ClusterForwardingTests` (D5), `OpenAiAuthTests` (the routes under the guard), `BatchMeshTests` (Mesh — multipart upload to answers through a
 real node two at a time, a cancel reaching the backend, a bad file, off).
+
+### Phase 162 (a batch outlives its hub: the answers kept, the requests never)
+
+`BatchArchive.cs` (`IBatchArchive`, `NoBatchArchive`, `FileBatchArchive`, `ArchivedBatch`, `ArchivedBatchAnswer`, `ArchivedBatchFile`),
+`PostgresBatchArchive.cs`, `Batches:Persistence` + `Batches:DataDirectory`, `BatchRegistry`'s restore, `Interrupted` and `Adopt`, the
+console's Batches panel and the `inferhub_batch*` series. User-picked from four candidates; the user also chose what is kept (the answers,
+not the input) and both stores (file and postgres).
+
+**D1 — rule 4's twelfth exception widened to batches, `Batches:Persistence`, off by default.** `none` writes, opens and lists nothing
+(`NoBatchArchive`), so 3.122 is the default exactly. Under `file` or `postgres` the archive keeps a batch's record (names, times, counts,
+and while it runs each line's `custom_id`), each answer of a running batch **as it arrives** (the output line OpenAI's file would hold),
+and the output and error files. **Never the input file** — 161 D3's reason and 157 D3's, and the user's choice: a batch's input is a file
+of prompts, and nothing here has a field one could occupy (`ThereIsNoColumnALinesBodyCouldOccupy`). The answers are content, so turning
+it on answers a retention question: `RetentionSeconds` and not one second longer, applied again on load. **The `custom_id` is kept and
+is not a prompt**: it is the caller's label for a line, the key OpenAI's own output file carries beside every answer, and the only way to
+name the lines a restart left unanswered. It is never logged (rule 7's metadata line, 42 D5). **Considered and rejected: keeping the
+input to resume a batch** — the first prompts on a coordinator's disk, offered to the user and declined; **and an answer written only at
+the end** — the restart this phase exists for is exactly the one that comes before the end.
+
+**D2, load-bearing — a batch the restart caught ends now, with the answers it had, and nothing is sent again.** On load (157 D2: before
+any route answers) an unfinished batch becomes `failed` with one error `hub_restarted` naming how many lines were answered; its output file
+holds the lines answered 200 and its error file the others, in the input's order, every line with no answer carrying
+`hub_restarted` — "submit it again". A batch whose cancel had been asked becomes `cancelled`, its unanswered lines `batch_cancelled`, as
+the cancel would have ended it. A line in flight at the restart may have run on a node; its answer is lost and it is named as unanswered —
+the caller pays a resubmit, never a duplicate it did not ask for (47 D7). Ended batches are served again; a file or a batch past the
+window is deleted on load.
+
+**D3 — the output files have ids made from the batch's, and only the member that ended the batch writes them.** `OutputFileId` is the
+batch id hashed with `output` / `error`, so writing them twice — a crash between the files and the record on one host — writes the same
+file and leaves no orphan holding answers nobody can reach. In a cluster the conditional `UPDATE` is the claim and comes **first**: a
+member that loses it writes nothing, because the files it would write share their ids with the winner's (or the owner's, finished a
+moment earlier) — found in review, before any test: the first draft wrote, lost, and deleted the winner's files. A member that dies
+between its claim and its files leaves a record naming files that are not there (named, not fixed). A running batch's answers go when its ended record is written
+(`file`: the `.answers.jsonl` is deleted; `postgres`: in the same command). The file layout is a file per thing (56 D4): `DELETE` and the
+window are each a `File.Delete`, and the loader removes a `.tmp`, answers with no record and bytes with no record.
+
+**D4 — `postgres` is the cluster's own database, as 160 D2's jobs are, and a member reads what another wrote.** Tables `batches`,
+`batch_answers`, `batch_files` in `Cluster:Schema` over `Cluster:ConnectionString`; the validator refuses `postgres` without
+`Cluster:Enabled`. A member loads only its own rows. A batch or file this member does not hold — 161 D5 already asked the live members —
+is read from the tables: an ended batch is served with its files; an unfinished one whose member is alive is a `503` + `Retry-After`
+(`batch_elsewhere`), never the 404 that tells a caller to give it up; one whose member is gone is ended as D2 says, by
+`UPDATE … WHERE ended_at_utc IS NULL`, so one member wins and a member that finished it a moment earlier is believed. Whoever is up
+expires the shared tables once a minute (ended past the window; unfinished older than the window plus a line's deadline past it).
+Lists stay per member (132 D6). **Considered and rejected: a sweep that ends every dead member's batches** — 160 D3's reason.
+
+**D5 — the console and the scrape show batches, never a line.** The Batches panel reads `/api/admin/batches` every 5 s (client, endpoint,
+status with the first error's sentence, answered/failed/total, storage and where batches are kept — `persistence` and `retentionSeconds`
+are now on that payload). `/metrics` while `Batches:Enabled`: `inferhub_batches{status}` for all eight statuses and
+`inferhub_batches_ended_total{status}` for the four terminal ones, both present at zero like the image queue's (51 D2 — a hub that runs
+batches and holds none is saying something), `inferhub_batch_stored_bytes`, `inferhub_batch_lines_total{outcome}`. No client or model
+label: an admin reads those off the panel, and a client id per series is a cardinality nobody bounded (152's reason).
+
+**Not done, named:** a solo node has no batches; `/v1/responses` lines; `GET /v1/batches` lists this member's batches only; a batch is
+not resumed on another member — it is ended there with its answers.
+
+Tests: `BatchArchiveTests` (Coordinator — a second registry over the same directory: an ended batch and its files served and the input
+not, an interrupted batch failed with its answers in order and nothing dispatched, a third start failing nothing twice, cancel asked ends
+cancelled, the window on load, a delete unlinks, the validator, the scrape), `PostgresBatchArchiveTests` (gated — own rows on load, one
+winner, never beats a finish, another member's registry serves, ends and waits, `AMemberThatLosesTheClaimWritesNothingSoTheOwnersFilesStand` —
+red with the files written before the claim — and no column a body could occupy).

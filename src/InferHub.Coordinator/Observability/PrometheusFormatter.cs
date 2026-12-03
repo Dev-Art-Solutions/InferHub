@@ -43,7 +43,9 @@ public sealed record PrometheusScrape(
     // Phase 128. Empty unless a sealed node reported its egress check.
     IReadOnlyList<NodeEgressState>? Egress = null,
     // Phase 130. Null unless Organisations:Enabled.
-    OrganisationSnapshot? Organisations = null);
+    OrganisationSnapshot? Organisations = null,
+    // Phase 162. Null unless Batches:Enabled.
+    BatchSnapshot? Batches = null);
 
 /// <summary>
 /// One configured provider, described rather than measured (phase 66, D5).
@@ -311,6 +313,20 @@ public static class PrometheusFormatter
         {
             Gauge(builder, "inferhub_organisation_grants", "Grants between organisations configured on this coordinator.", organisations.Grants.Count);
             Counter(builder, "inferhub_organisation_denied_total", "Client requests for which a node was left out because its organisation granted the client's nothing.", organisations.Denied);
+        }
+
+        if (scrape.Batches is { } batches)
+        {
+            // 162 D5: present at zero while batches are on, as the image queue's are (51 D2) — a hub that runs batches and holds
+            // none is saying something.
+            Header(builder, "inferhub_batches", "gauge", "Batches this hub holds, by status.");
+            foreach (var (status, count) in batches.ByStatus) Sample(builder, "inferhub_batches", [("status", status)], count);
+            Gauge(builder, "inferhub_batch_stored_bytes", "Bytes of batch files held: inputs and outputs (Batches:MaxStoredBytes bounds the uploads).", batches.StoredBytes);
+            Header(builder, "inferhub_batch_lines_total", "counter", "Batch lines that ended since this hub started: answered 200, or anything else.");
+            Sample(builder, "inferhub_batch_lines_total", [("outcome", "succeeded")], batches.LinesSucceeded);
+            Sample(builder, "inferhub_batch_lines_total", [("outcome", "failed")], batches.LinesFailed);
+            Header(builder, "inferhub_batches_ended_total", "counter", "Batches that ended since this hub started, by status.");
+            foreach (var (status, count) in batches.Ended) Sample(builder, "inferhub_batches_ended_total", [("status", status)], count);
         }
 
         if (scrape.Egress is { Count: > 0 } egress)

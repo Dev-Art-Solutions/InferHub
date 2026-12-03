@@ -96,7 +96,10 @@ public static class ScrapeSnapshotBuilder
                 .Where(state => nodes.Any(node => node.NodeId == state.NodeId)).ToArray(),
 
             // Phase 130. Null unless Organisations:Enabled.
-            (services.GetService(typeof(OrganisationPolicy)) as OrganisationPolicy)?.Snapshot());
+            (services.GetService(typeof(OrganisationPolicy)) as OrganisationPolicy)?.Snapshot(),
+
+            // Phase 162. Null unless Batches:Enabled.
+            services.GetService(typeof(BatchRegistry)) is BatchRegistry { Enabled: true } batches ? batches.Snapshot() : null);
     }
 
     /// <summary>

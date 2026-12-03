@@ -315,9 +315,9 @@ public class BatchTests
         Assert.True(predicate(), "timed out");
     }
 
-    private sealed class Harness
+    internal sealed class Harness
     {
-        public Harness(BatchesOptions? options = null, bool hold = false, int? maxConcurrency = null, TimeProvider? clock = null, ILoggerProvider? logger = null)
+        public Harness(BatchesOptions? options = null, bool hold = false, int? maxConcurrency = null, TimeProvider? clock = null, ILoggerProvider? logger = null, IBatchArchive? archive = null)
         {
             Registry.Upsert("conn-a", new NodeRegistration("node-a", "node-a", "http://localhost:11434/", "3.122.0", null, maxConcurrency), DateTimeOffset.UtcNow);
             Registry.ReportModels("conn-a", new NodeModels("node-a", [new ModelInfo("llama3", null, null)], DateTimeOffset.UtcNow), DateTimeOffset.UtcNow);
@@ -340,7 +340,8 @@ public class BatchTests
                 Embeddings,
                 new Metrics(),
                 factory.CreateLogger<BatchRegistry>(),
-                clock);
+                clock,
+                archive);
         }
 
         public NodeRegistry Registry { get; } = new();

@@ -68,6 +68,8 @@ ENV Fleet__Profiles__DataDirectory=/data/profiles
 ENV Fleet__Groups__DataDirectory=/data/groups
 # Phase 157: text jobs, inert unless Jobs__Persistence=file. Same /data the volume is chowned for (21 D7).
 ENV Jobs__DataDirectory=/data/jobs
+# Phase 162: batches' records, answers and output files, inert unless Batches__Persistence=file.
+ENV Batches__DataDirectory=/data/batches
 # Users (phase 154): users.json and the OAuth clients and grants beside it, when Users:Enabled. The permissions trap again.
 ENV Users__DataDirectory=/data/users
 

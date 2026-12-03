@@ -336,6 +336,32 @@
   </section>
 
   <!--
+    Phase 162. Batches (OpenAI's Batch API, phase 161): every client's batches, for an operator — who, which endpoint,
+    how many lines answered and failed, and whether the hub keeps them across a restart. Never a line, never an answer.
+    Read from /api/admin/batches every 5 seconds; a cancel is the client's (POST /v1/batches/{id}/cancel), not this page's.
+  -->
+  <section id="batches-section">
+    <h2>Batches</h2>
+    <div class="actions" style="margin-bottom:8px"><span id="batches-meta" class="meta"></span></div>
+    <div class="table-wrap">
+      <table id="batches-table">
+        <thead>
+          <tr>
+            <th>Batch</th>
+            <th>Client</th>
+            <th>Endpoint</th>
+            <th>Status</th>
+            <th>Lines</th>
+            <th>Created</th>
+            <th>Ran for</th>
+          </tr>
+        </thead>
+        <tbody id="batches"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!--
     Phase 103. The coordinator's own ChatGPT sign-in, shown only when a `Type: chatgpt` provider exists.
     The browser that opens this page is usually NOT on the coordinator, so the sign-in runs in a small
     helper on this computer and reaches the hub through a one-time pairing code. No token ever comes to

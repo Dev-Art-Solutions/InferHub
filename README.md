@@ -245,7 +245,8 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 158 | [Retry a text job without starting another](#retry-a-text-job-without-starting-another-v3119) — `Idempotency-Key` gives a repeated submit the original job ID on either text job endpoint (done) | `v3.119.0` |
 | 159 | [Text jobs on a node with no coordinator](#text-jobs-on-a-node-with-no-coordinator-v3120) — `/api/jobs` and `/v1/jobs` on a solo node, with the coordinator's own code: persistence, `Idempotency-Key` and both dialects (done) | `v3.120.0` |
 | 160 | [Text jobs across a coordinator cluster](#text-jobs-across-a-coordinator-cluster-v3121) — active-active members pass a job on and find its id on any member; `Jobs:Persistence=postgres` keeps jobs in the cluster's Postgres, so a finished answer outlives the member that ran it; a standby refuses `/api/jobs` (done) | `v3.121.0` |
-| 161 | [A file of requests in, a file of answers out](#a-file-of-requests-in-a-file-of-answers-out-v3122) — OpenAI's Batch API on the fleet: `/v1/files` and `/v1/batches`, lines run a few at a time at `background` priority through the hub's own dispatch path, waiting out a full fleet; in memory only (done) | `v3.122.0` |
+| 161 | [A file of requests in, a file of answers out](#a-file-of-requests-in-a-file-of-answers-out-v3122) — OpenAI's Batch API on the fleet: `/v1/files` and `/v1/batches`, lines run a few at a time at `background` priority through the hub's own dispatch path, waiting out a full fleet; in memory by default (done) | `v3.122.0` |
+| 162 | [A batch outlives its hub](#a-batch-outlives-its-hub-v3123) — `Batches:Persistence=file` or `postgres` keeps a batch's record, its answers as they arrive and its output files, never the input; a batch the restart caught comes back `hub_restarted` with the answers it had; a Batches panel and `inferhub_batch*` series (done) | `v3.123.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1757,10 +1758,11 @@ input's order; lines that did not get a 200 go to `error_file_id` instead.
   `POST /v1/batches/{id}/cancel` stops the lines in flight (the node is told) and starts no other.
 - **A bad file is refused whole.** The create call checks every line (`custom_id` unique, `method` POST, `url` the
   batch's endpoint, `body.model` set) and answers a `failed` batch with `errors` by line number; nothing is sent.
-- **Everything is in memory.** The files are prompts and answers. They are kept `Batches:RetentionSeconds` (24 h) or
+- **In memory by default.** The files are prompts and answers. They are kept `Batches:RetentionSeconds` (24 h) or
   until `DELETE /v1/files/{id}`, all files together are bounded by `Batches:MaxStoredBytes` (512 MiB; an upload past it is
-  a 503, nothing is dropped to make room), and **a coordinator restart loses every file and batch**. Nothing is written to
-  disk, not even a temp file for the upload.
+  a 503, nothing is dropped to make room), and with `Batches:Persistence=none` **a coordinator restart loses every file
+  and batch**. The upload is never written to disk, not even as a temp file. To keep batches across a restart, see
+  [below](#a-batch-outlives-its-hub-v3123).
 - A file and a batch belong to the key that made them. `GET /api/admin/batches` lists every batch with its client and
   counts, never a line. In an [active-active cluster](#active-active-every-coordinator-serves-v392) a batch, its files and
   a create that names an input file are found on the member that holds them.
@@ -1773,7 +1775,45 @@ input's order; lines that did not get a 200 go to `error_file_id` instead.
 | `Batches:MaxActivePerClient` | 4 | unfinished batches per key; then 429 |
 | `Batches:LineDeadlineSeconds` | 3600 | one line's dispatch deadline, in place of `Dispatcher:TimeoutSeconds` |
 
-Not offered: a batch on a solo node, `/v1/responses` lines, keeping batches across a restart.
+Not offered: a batch on a solo node, `/v1/responses` lines.
+
+#### A batch outlives its hub (v3.123+)
+
+A batch runs for hours, and a coordinator gets updated, restarted or rebooted in the middle of one. With
+`Batches:Persistence=file` the hub keeps, under `Batches:DataDirectory` (the image: `/data/batches`):
+
+- each batch's record — status, times, counts, and while it runs each line's `custom_id`;
+- **each answer as it arrives**, the line that will go into the output file;
+- the output and error files once the batch ends.
+
+**It never keeps the input file.** That file is your prompts, and the coordinator does not write prompts to disk. So a
+batch the restart caught is not resumed — it comes back ended, with what it had:
+
+```json
+{"id": "batch_…", "status": "failed",
+ "errors": {"data": [{"code": "hub_restarted", "message": "the hub restarted while this batch ran: 412 of 1000 requests were answered and are in the output file; …"}]},
+ "output_file_id": "file-…", "error_file_id": "file-…",
+ "request_counts": {"total": 1000, "completed": 412, "failed": 588}}
+```
+
+The output file holds every line answered 200. The error file holds the rest, in the input's order; the lines that
+never got an answer carry `"error": {"code": "hub_restarted"}` — resubmit those `custom_id`s and nothing else. Nothing
+is sent again by the hub. A batch you had asked to cancel ends `cancelled` instead. Ended batches and their files are
+served after the restart as before, and anything past `RetentionSeconds` is deleted when the hub starts, not served.
+
+In a coordinator cluster, `Batches:Persistence=postgres` keeps the same in the cluster's own database (`Cluster:ConnectionString`,
+tables `batches`, `batch_answers` and `batch_files` in `Cluster:Schema`; refused at startup without `Cluster:Enabled`).
+Any member then serves an ended batch, answers `503 batch_elsewhere` + `Retry-After` while the member running it is alive,
+and ends a stopped member's batch the same way a restart would.
+
+The console has a **Batches** panel (every client's batches: endpoint, status, lines answered and failed, where they are
+kept — never a line), and `/metrics` carries `inferhub_batches{status}`, `inferhub_batches_ended_total{status}`,
+`inferhub_batch_lines_total{outcome}` and `inferhub_batch_stored_bytes` while batches are on.
+
+| Key | Default | |
+|---|---|---|
+| `Batches:Persistence` | `none` | `file` or `postgres`; an unknown value fails startup |
+| `Batches:DataDirectory` | `./data/batches` | where `file` keeps them |
 
 ### A long context kept on the card, in RAM and on disk (v3.106+)
 
