@@ -95,6 +95,34 @@ public sealed class BatchArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task AHubThatStopsGracefullyNeitherBurnsTheLinesLeftNorEndsTheBatch()
+    {
+        // Found on the published 3.123.0 image under `docker restart`: the node connections closed while the batch kept going,
+        // and the lines it started then were kept as 404 model_not_found / 502 answers — and with time, the batch "completed".
+        var first = Hub(hold: true, options: new BatchesOptions { Parallel = 2 });
+        var (batch, _) = first.Create(File(Line("a"), Line("b"), Line("c"), Line("d")));
+        await WaitForAsync(() => first.Dispatcher.Running == 2);
+
+        first.Batches.HubStopping();
+        first.Dispatcher.FailWith = new NodeDisconnectedException("conn-a", "node disconnected before returning a result");
+        first.Dispatcher.Release();
+        await WaitForAsync(() => first.Dispatcher.Running == 0);
+        await Task.Delay(300);
+
+        Assert.Equal(2, first.Dispatcher.Dispatches);
+        Assert.False(batch!.IsTerminal);
+        Assert.Equal(0, batch.FailedCount);
+
+        var second = Hub();
+        var restored = second.Batches.Find(batch.Id, "anonymous")!;
+        Assert.Equal(BatchVocabulary.Failed, restored.Status);
+        Assert.Equal(BatchVocabulary.HubRestarted, Assert.Single(restored.Errors).Code);
+        var errors = second.Lines(restored.ErrorFileId!);
+        Assert.Equal(["a", "b", "c", "d"], errors.Select(l => l.GetProperty("custom_id").GetString()).ToArray());
+        Assert.All(errors, l => Assert.Equal(BatchVocabulary.HubRestarted, l.GetProperty("error").GetProperty("code").GetString()));
+    }
+
+    [Fact]
     public void AnInterruptedBatchKeepsItsAnswersInTheInputsOrderAndACancelAskedEndsCancelled()
     {
         var hub = Hub();

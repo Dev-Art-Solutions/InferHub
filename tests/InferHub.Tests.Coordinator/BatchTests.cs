@@ -386,6 +386,9 @@ public class BatchTests
 
         public void Release() => released.TrySetResult();
 
+        /// <summary>What a dispatch throws from now on, as a node connection closing does.</summary>
+        public Exception? FailWith { get; set; }
+
         public async Task<InferenceResult> DispatchAsync(RoutableNode node, InferenceJob job, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref dispatches);
@@ -408,6 +411,11 @@ public class BatchTests
                 if (hold)
                 {
                     await released.Task.WaitAsync(cancellationToken);
+                }
+
+                if (FailWith is { } failure)
+                {
+                    throw failure;
                 }
 
                 return new InferenceResult(job.JobId, true,

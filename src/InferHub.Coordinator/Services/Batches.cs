@@ -414,6 +414,8 @@ public sealed class BatchRegistry
     private long linesFailed;
     private readonly ConcurrentDictionary<string, long> ended = new(StringComparer.Ordinal);
     private DateTimeOffset lastExpired = DateTimeOffset.MinValue;
+    /// <summary>162 D2: set when the hub begins to stop — before its node connections close.</summary>
+    private readonly CancellationTokenSource stopping = new();
 
     public BatchRegistry(
         IOptions<BatchesOptions> options,
@@ -449,6 +451,24 @@ public sealed class BatchRegistry
     }
 
     public BatchesOptions Options => options.Value;
+
+    /// <summary>
+    /// 162 D2: the hub is stopping. Its node connections close next, and a line sent then would come back
+    /// <c>404 model_not_found</c> or <c>502</c> — the hub's own stop, not the line's answer. So no batch starts another line,
+    /// a line that fails from here on is left unanswered, and a batch with lines left is not ended: the next start ends it
+    /// <c>hub_restarted</c>, naming those lines for a resubmit. A 200 that arrives meanwhile is kept.
+    /// </summary>
+    public void HubStopping()
+    {
+        try
+        {
+            stopping.Cancel();
+        }
+        catch (AggregateException ex)
+        {
+            logger.LogWarning(ex, "A batch line did not take the hub's stop cleanly");
+        }
+    }
 
     /// <summary><c>none</c>, <c>file</c> or <c>postgres</c>, as <c>/api/admin/batches</c> and the console report it.</summary>
     public string Persistence => archive.Shared ? BatchPersistence.Postgres : archive.Enabled ? BatchPersistence.File : BatchPersistence.None;
@@ -1082,7 +1102,8 @@ public sealed class BatchRegistry
         var cancellation = batch.Cancellation;
         var window = batch.ExpiresAt - Now;
         cancellation.CancelAfter(window > TimeSpan.Zero ? window : TimeSpan.Zero);
-        var token = cancellation.Token;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token, stopping.Token);
+        var token = linked.Token;
 
         context = LineContext(context, settings);
 
@@ -1129,6 +1150,14 @@ public sealed class BatchRegistry
             logger.LogWarning(ex, "Batch {BatchId} stopped on an error of the hub's own", batch.Id);
         }
 
+        if (stopping.IsCancellationRequested && batch.Lines.Any(l => l.Output is null))
+        {
+            // 162 D2: left as it is; the next start ends it hub_restarted with the answers it has.
+            logger.LogInformation("Batch {BatchId} left for the restart: {Completed} answered, {Failed} failed, of {Total}",
+                batch.Id, batch.CompletedCount, batch.FailedCount, batch.Total);
+            return;
+        }
+
         Finish(batch);
     }
 
@@ -1154,6 +1183,11 @@ public sealed class BatchRegistry
                 {
                     await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(retryAfter ?? 5, 1, 30)), clock, token);
                     continue;
+                }
+
+                if (status != StatusCodes.Status200OK && stopping.IsCancellationRequested)
+                {
+                    return; // 162 D2: the hub's own stop answered it, not the fleet — left for the resubmit.
                 }
 
                 Answer(batch, line, Output(line, requestId, status, body), status == StatusCodes.Status200OK);
@@ -1377,10 +1411,13 @@ public sealed class BatchRegistry
     private static string NewId(string prefix) => prefix + Guid.NewGuid().ToString("N");
 }
 
-public sealed class BatchSweeper(BatchRegistry batches, ILogger<BatchSweeper> logger) : BackgroundService
+public sealed class BatchSweeper(BatchRegistry batches, IHostApplicationLifetime lifetime, ILogger<BatchSweeper> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // 162 D2: ApplicationStopping fires before the server stops and closes the node connections.
+        using var stop = lifetime.ApplicationStopping.Register(batches.HubStopping);
+
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
 
         while (await timer.WaitForNextTickAsync(stoppingToken))

@@ -515,7 +515,9 @@ holds the lines answered 200 and its error file the others, in the input's order
 `hub_restarted` — "submit it again". A batch whose cancel had been asked becomes `cancelled`, its unanswered lines `batch_cancelled`, as
 the cancel would have ended it. A line in flight at the restart may have run on a node; its answer is lost and it is named as unanswered —
 the caller pays a resubmit, never a duplicate it did not ask for (47 D7). Ended batches are served again; a file or a batch past the
-window is deleted on load.
+window is deleted on load. **A graceful stop is the same restart** (`HubStopping`, on `ApplicationStopping`, before the server closes
+the node connections): no line starts, a non-200 that comes back is not kept, a batch with lines left is not ended. 3.123.0 lacked it,
+and under `docker restart` the lines it kept starting came back `404 model_not_found` — kept as answers, and, given time, `completed`.
 
 **D3 — the output files have ids made from the batch's, and only the member that ended the batch writes them.** `OutputFileId` is the
 batch id hashed with `output` / `error`, so writing them twice — a crash between the files and the record on one host — writes the same
