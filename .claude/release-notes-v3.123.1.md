@@ -30,3 +30,11 @@ A hard kill (the case the 3.123.0 live check used) was not affected.
 ## Not established
 
 As in 3.123.0: two live coordinators over Postgres, a full disk, very large batches.
+
+## Checked on the published image
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.123.1` (revision `4dc5be3`) in Docker with an API key, a volume at `/data` and
+`Batches:Persistence=file`, a node from source on the host's Ollama, the same SDK script: `docker restart` in the middle of a
+150-line batch → `failed`/`hub_restarted`, 8 answers in the output file and all 142 others `hub_restarted`, unchanged a few seconds
+later; the finished 3-line batch byte-identical, its input `NotFound`; neither a prompt nor a `messages` field anywhere under
+`/data/batches`. Container, volume and image removed afterwards.
