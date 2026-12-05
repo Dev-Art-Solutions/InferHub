@@ -59,17 +59,15 @@ public class SealedModeTests
             ("LocalApi:ApiKeys:0", "k"),
             ("Ollama:Supervisor:AutoInstall", "true"),
             ("Update:Check", "true"),
-            ("Tools:AllowModelDownload", "true"),
             ("CloudMedia:Providers:openai:Type", "openai")));
 
-        Assert.Equal(7, doors.Count);
+        Assert.Equal(6, doors.Count);
         Assert.Contains(doors, d => d.StartsWith("Backend:Engines:gpt is chatgpt"));
         Assert.Contains(doors, d => d.StartsWith("Backend:Engines:vllm (openai) is at 'https://api.openai.com/v1'"));
         Assert.DoesNotContain(doors, d => d.Contains("Backend:Engines:local"));
         Assert.Contains(doors, d => d.StartsWith("LocalApi:Urls listens on 'http://+:5081'"));
         Assert.Contains(doors, d => d.StartsWith("Ollama:Supervisor:AutoInstall"));
         Assert.Contains(doors, d => d.StartsWith("Update:Check/Auto/AllowFromHub"));
-        Assert.Contains(doors, d => d.StartsWith("Tools:AllowModelDownload"));
         Assert.Contains(doors, d => d.StartsWith("CloudMedia:Providers:openai"));
     }
 
@@ -81,6 +79,17 @@ public class SealedModeTests
     {
         var door = Assert.Single(SealedMode.Violations(Config(("Backend:Type", type), ("Upstream:Models:0", "m"))));
         Assert.Contains("outside this network", door);
+    }
+
+    [Fact]
+    public void AToolDownloadIsADoorOnlyWithoutACoordinator()
+    {
+        // Phase 163: with a coordinator a worker's download goes through its relay (SealedHuggingFace).
+        Assert.Empty(SealedMode.Violations(Config(("Tools:AllowModelDownload", "true"))));
+
+        var door = Assert.Single(SealedMode.Violations(Config(("Tools:AllowModelDownload", "true"), ("Coordinator:Enabled", "false"))));
+        Assert.StartsWith("Tools:AllowModelDownload", door);
+        Assert.Contains("no coordinator", door);
     }
 
     [Fact]

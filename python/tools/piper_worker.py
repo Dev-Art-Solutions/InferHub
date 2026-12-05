@@ -140,8 +140,9 @@ def requested_voices() -> list[str]:
 
 def endpoint() -> str:
     # HF_ENDPOINT is huggingface_hub's own name for a mirror, so an operator behind one sets the
-    # variable they already know. It reaches this process only through the manifest's `env`: the
-    # node clears the environment before spawn.
+    # variable they already know. It reaches this process only through the manifest's `env` (the
+    # node clears the environment before spawn), or from a sealed node, which points it at its
+    # coordinator's relay (phase 163).
     return (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
 
 
@@ -181,6 +182,16 @@ def catalogue_entry(voice_id: str) -> dict:
             raise ValueError(f"catalogue entry {path}: every file needs a sha256 and a byte count")
 
     return entry
+
+
+def refusal(error: Exception) -> str:
+    """
+    Phase 163: a sealed node's endpoint says why in ``X-Error-Message`` (the coordinator does not supply
+    the file, and what the admin does about it). huggingface_hub reads that header; this worker reads it too.
+    """
+    headers = getattr(error, "headers", None)
+    message = headers.get("X-Error-Message") if headers is not None else None
+    return f" - {message}" if message else ""
 
 
 def fetch_voice(entry: dict, target: str | None = None) -> None:
@@ -273,7 +284,7 @@ def fetch_missing(worker: Worker, plan: list[dict]) -> None:
             fetch_voice(entry)
             log(f"voice {entry['id']} is ready")
         except Exception as error:  # noqa: BLE001 - one bad voice must not stop the others
-            log(f"could not fetch voice {entry['id']}: {error}")
+            log(f"could not fetch voice {entry['id']}: {error}{refusal(error)}")
 
         _fetching.discard(entry["id"])
         worker.redeclare(capability_frames(), fetching=remaining)

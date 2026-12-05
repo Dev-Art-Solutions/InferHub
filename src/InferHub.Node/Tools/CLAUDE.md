@@ -361,7 +361,8 @@ phase-39 D7 refused to do at boot. Choosing the `:tools` image *is* that consent
 choosing `:ollama` is the consent to run an Ollama. With it off, a worker that needs missing weights
 fails the **job** naming the key and the exact pre-fetch command, and the node keeps serving
 everything else. The cache is under `/data`, on the volume, so it happens once rather than once per
-`docker run`.
+`docker run`. On a sealed node (since 163) "the internet" is its coordinator's relay, through a loopback
+`HF_ENDPOINT` — `src/InferHub.Node/Control/CLAUDE.md`, phase 163.
 
 The flag reaches the worker as `INFERHUB_ALLOW_MODEL_DOWNLOAD`, **stated** into the child's
 environment rather than inherited — which is the only way it could, since phase-41 D3 clears that

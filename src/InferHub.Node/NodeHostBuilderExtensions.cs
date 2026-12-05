@@ -825,6 +825,13 @@ public static class NodeHostBuilderExtensions
         builder.Services.AddHostedService(services => services.GetRequiredService<EgressCheck>());
         builder.Services.AddSingleton<Backends.SealedOllama>();
         builder.Services.AddHttpClient(Backends.SealedOllama.RegistryClientName, http => http.Timeout = Timeout.InfiniteTimeSpan).RemoveAllLoggers();
+
+        // Phase 163: tool workers' weights through the relay, when Tools:AllowModelDownload says they may fetch at all.
+        builder.Services.AddSingleton<Tools.SealedHuggingFace>();
+        builder.Services
+            .AddHttpClient(Tools.SealedHuggingFace.ClientName, http => http.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
         builder.Services.ConfigureHttpClientDefaults(http =>
             http.AddHttpMessageHandler(services => new SealedEgressHandler(services.GetRequiredService<SealedEgress>(), services.GetService<Identity.NodeCredential>())));
 

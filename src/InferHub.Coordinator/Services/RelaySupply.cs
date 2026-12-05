@@ -497,12 +497,19 @@ public sealed class RelaySupply
                 ["oid"] = file.Sha256,
                 ["size"] = file.Size,
                 ["path"] = file.Path,
-                ["lfs"] = new JsonObject { ["oid"] = file.Sha256, ["size"] = file.Size }
+                // 163: huggingface_hub reads lfs.pointerSize (KeyError without it — a supplied snapshot_download failed).
+                ["lfs"] = new JsonObject { ["oid"] = file.Sha256, ["size"] = file.Size, ["pointerSize"] = LfsPointerSize(file.Size) }
             });
         }
 
         return new SupplyAnswer(null, Encoding.UTF8.GetBytes(entries.ToJsonString()), "application/json", []);
     }
+
+    /// <summary>
+    /// The size of the git-lfs pointer that would name this file: <c>version …/spec/v1\n</c> (43), <c>oid sha256:&lt;64&gt;\n</c>
+    /// (76) and <c>size &lt;n&gt;\n</c> — exact, so the field says what the real tree would.
+    /// </summary>
+    internal static long LfsPointerSize(long size) => 43 + 76 + 6 + size.ToString(System.Globalization.CultureInfo.InvariantCulture).Length;
 
     public const string OllamaManifestType = "application/vnd.docker.distribution.manifest.v2+json";
 

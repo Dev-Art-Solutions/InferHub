@@ -63,6 +63,13 @@ public static class NodeRelayEndpoints
         "X-Repo-Commit", "X-Linked-Size", "X-Linked-Etag", "X-Error-Code", "X-Error-Message", "Link"
     ];
 
+    /// <summary>
+    /// 163 D1: what Hugging Face says about a file on the first hop of a resolve, and the CDN behind its redirect does not.
+    /// `huggingface_hub` refuses a file without <c>X-Repo-Commit</c> — so before 3.124 every weight file a tool worker asked for
+    /// through the relay failed, while the small files passed (they are not redirected).
+    /// </summary>
+    private static readonly string[] FirstHopHeaders = ["X-Repo-Commit", "X-Linked-Etag", "X-Linked-Size"];
+
     public static void MapNodeRelay(this IEndpointRouteBuilder app)
     {
         app.MapMethods(NodeRelay.PathPrefix + "/{upstream}/{**path}", [HttpMethods.Get, HttpMethods.Head], RelayAsync);
@@ -146,6 +153,7 @@ public static class NodeRelayEndpoints
 
         HttpResponseMessage response;
         string? digest = null;
+        KeyValuePair<string, string[]>[] named;
 
         try
         {
@@ -153,10 +161,16 @@ public static class NodeRelayEndpoints
             // names the content; only the body behind it can come from the hub's disk.
             var first = await client.SendAsync(Request(method, target, forwarded, target), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             digest = cache is null ? null : DigestOf(upstream, path, first);
+            named = upstream == NodeRelay.HuggingFace ? Named(first) : [];
 
             if (digest is not null && (int)first.StatusCode is >= 200 and < 400 && cache!.Open(digest) is { } blob)
             {
                 first.Dispose();
+
+                foreach (var (name, values) in named)
+                {
+                    context.Response.Headers[name] = values;
+                }
 
                 await using (blob.Stream)
                 {
@@ -188,6 +202,15 @@ public static class NodeRelayEndpoints
                 if (response.Headers.TryGetValues(name, out var values) || response.Content.Headers.TryGetValues(name, out values))
                 {
                     context.Response.Headers[name] = values.ToArray();
+                }
+            }
+
+            // 163 D1: the answer is the CDN's; what names the file is the first hop's.
+            foreach (var (name, values) in named)
+            {
+                if (!context.Response.Headers.ContainsKey(name))
+                {
+                    context.Response.Headers[name] = values;
                 }
             }
 
@@ -332,6 +355,12 @@ public static class NodeRelayEndpoints
 
         return null;
     }
+
+    internal static KeyValuePair<string, string[]>[] Named(HttpResponseMessage first) =>
+        FirstHopHeaders
+            .Select(name => first.Headers.TryGetValues(name, out var values) ? new KeyValuePair<string, string[]>(name, values.ToArray()) : default)
+            .Where(header => header.Key is not null)
+            .ToArray();
 
     internal static HttpRequestMessage Request(HttpMethod method, Uri uri, (string Name, string[] Values)[] headers, Uri origin)
     {

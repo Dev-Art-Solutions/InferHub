@@ -38,6 +38,10 @@
 # core and uses the GPU when one is reachable.
 faster-whisper==1.2.1
 ctranslate2==4.8.1
+# The one transitive pin, and it was found rather than guessed (v3.124.0): faster-whisper 1.2.1 opens
+# every upload with av.open(..., metadata_errors="ignore"), PyAV 19 removed that argument, and pip
+# resolved 19.0.2 into the 3.123 images — every transcription failed with a TypeError. 18.0.0 decodes.
+av==18.0.0
 
 # Text to speech. A small ONNX voice that is comfortable on a CPU, which is the point — a TTS that
 # needs a card is a TTS most of this project's users cannot run. espeak-ng data ships inside the

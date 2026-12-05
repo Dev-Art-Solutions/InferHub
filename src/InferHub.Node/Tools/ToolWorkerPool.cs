@@ -66,14 +66,38 @@ internal sealed class ToolWorkerPool : IAsyncDisposable
     /// </summary>
     private readonly int modelBudgetMiB;
 
+    /// <summary>Phase 163: a sealed node's <c>HF_ENDPOINT</c> on its loopback, over the options' own environment.</summary>
+    private readonly IReadOnlyDictionary<string, string>? sealedEnvironment;
+
+    private IReadOnlyDictionary<string, string> WorkerEnvironment()
+    {
+        var environment = options.WorkerEnvironment(modelBudgetMiB);
+
+        if (sealedEnvironment is not { Count: > 0 })
+        {
+            return environment;
+        }
+
+        var merged = new Dictionary<string, string>(environment, StringComparer.Ordinal);
+
+        foreach (var (name, value) in sealedEnvironment)
+        {
+            merged[name] = value;
+        }
+
+        return merged;
+    }
+
     public ToolWorkerPool(
         ToolManifest manifest,
         ToolOptions options,
         TimeProvider time,
         ILogger logger,
         int declaredVramMiB = 0,
-        int modelBudgetMiB = 0)
+        int modelBudgetMiB = 0,
+        IReadOnlyDictionary<string, string>? sealedEnvironment = null)
     {
+        this.sealedEnvironment = sealedEnvironment;
         this.manifest = manifest;
         this.options = options;
         this.time = time;
@@ -734,7 +758,7 @@ internal sealed class ToolWorkerPool : IAsyncDisposable
 
         try
         {
-            var worker = await ToolWorkerProcess.StartAsync(manifest, options.WorkerEnvironment(modelBudgetMiB), options.ResolvedScratchDirectory(), logger, cancellationToken);
+            var worker = await ToolWorkerProcess.StartAsync(manifest, WorkerEnvironment(), options.ResolvedScratchDirectory(), logger, cancellationToken);
 
             // v3.14.1. A worker may report a *different* set later than it did at handshake; the
             // narrowing clamp is applied to it exactly as it is at start, so this cannot widen
@@ -778,7 +802,7 @@ internal sealed class ToolWorkerPool : IAsyncDisposable
 
         try
         {
-            var worker = await ToolWorkerProcess.StartAsync(manifest, options.WorkerEnvironment(modelBudgetMiB), options.ResolvedScratchDirectory(), logger, cancellationToken);
+            var worker = await ToolWorkerProcess.StartAsync(manifest, WorkerEnvironment(), options.ResolvedScratchDirectory(), logger, cancellationToken);
 
             logger.LogInformation(
                 "Tool '{ToolId}' started again after giving up; its capabilities are back on this node.",

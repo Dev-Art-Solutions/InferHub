@@ -422,7 +422,7 @@ internal sealed class LoopbackRegistry : IAsyncDisposable
         }
     }
 
-    private static async Task WriteHeadAsync(
+    internal static async Task WriteHeadAsync(
         NetworkStream stream, int status, string reason, IReadOnlyList<(string Name, string Value)> headers, long? length, CancellationToken cancellationToken)
     {
         var text = new StringBuilder($"HTTP/1.1 {status} {reason}\r\n");

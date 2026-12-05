@@ -122,6 +122,8 @@ ENV PYTHONPATH=/opt/inferhub
 RUN /opt/inferhub/venv/bin/python -c \
       "import faster_whisper, ctranslate2, piper, onnxruntime, sentence_transformers, inferhub_worker; print('tool venv ok')" \
  && /opt/inferhub/venv/bin/python -c \
+      "import wave; w = wave.open('/tmp/decode.wav', 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(bytes(3200)); w.close(); from faster_whisper.audio import decode_audio; assert len(decode_audio('/tmp/decode.wav')) == 1600; print('whisper decodes audio')" \
+ && /opt/inferhub/venv/bin/python -c \
       "import py_compile; py_compile.compile('/opt/inferhub/tools/whisper_worker.py', doraise=True); py_compile.compile('/opt/inferhub/tools/piper_worker.py', doraise=True); py_compile.compile('/opt/inferhub/tools/rerank_worker.py', doraise=True); print('workers compile')" \
  && /opt/inferhub/venv/bin/python -c \
       "import glob, importlib.util, os; s = importlib.util.spec_from_file_location('pw', '/opt/inferhub/tools/piper_worker.py'); pw = importlib.util.module_from_spec(s); s.loader.exec_module(pw); ids = [pw.catalogue_entry(os.path.basename(p)[:-5])['id'] for p in sorted(glob.glob('/opt/inferhub/voices/*.json'))]; assert ids, 'empty voice catalogue'; print('voice catalogue ok:', ', '.join(ids))" \

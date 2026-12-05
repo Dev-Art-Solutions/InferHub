@@ -186,8 +186,8 @@ resolving the name at boot — it answers for the moment of the check and costs 
 reads configuration (38 D1's cycle) and fails boot with one sentence per door: a `chatgpt`/vendor engine or one at a
 public `BaseUrl`, an Ollama outside the network, `LocalApi:Urls` on a wildcard or a public address (its own public
 API — loopback or one private address is fine), a corpus elsewhere, `HuggingFace:Enabled` with no hub and no local
-mirror, `Ollama:Supervisor:AutoInstall`, `Update:Check|Auto|AllowFromHub` from GitHub, `Tools:AllowModelDownload`,
-any `CloudMedia` provider. All of them, so it is fixed in one edit, not one restart per key. *Rejected:* quietly
+mirror, `Ollama:Supervisor:AutoInstall`, `Update:Check|Auto|AllowFromHub` from GitHub, `Tools:AllowModelDownload` with no hub (since 163; with one it
+goes through the relay), any `CloudMedia` provider. All of them, so it is fixed in one edit, not one restart per key. *Rejected:* quietly
 switching those features off — a node that "starts fine" and then cannot do what its config says is 37 D8's silent
 failure.
 
@@ -201,8 +201,9 @@ A path cannot move the host (`Target` checks scheme and authority). Logged per r
 `ConfigureHttpClientDefaults`; anything to a non-local host that is not the coordinator throws before a socket opens,
 and a request to the relay gets the secret. The boot check covers the keys; this covers a code path nobody listed.
 **Not covered:** a redirect followed *inside* a primary handler from a local server to the outside, and the SignalR
-connection (it is the coordinator). The Ollama and Python children inherit `OLLAMA_NO_CLOUD=1`, `HF_HUB_OFFLINE=1`
-and `TRANSFORMERS_OFFLINE=1`, set on the node's own process at composition.
+connection (it is the coordinator). The Ollama child inherits `OLLAMA_NO_CLOUD=1`, `HF_HUB_OFFLINE=1`
+and `TRANSFORMERS_OFFLINE=1`, set on the node's own process at composition. **A tool worker does not** — 41 D3 clears
+its environment — and never did; what kept it home was `INFERHUB_ALLOW_MODEL_DOWNLOAD=0`. Since 163 see below.
 
 **D5 — an Ollama's cloud is not this node's.** Ollama 0.40 lists a cloud model with `remote_host` and says on
 `/api/status` whether its cloud is off. Sealed, the listing is read raw, cloud models are not reported and a request
@@ -524,3 +525,61 @@ supplied once, then GitHub stopped and the node's own `GitHubReleaseFeed` and `U
 `SealedEgressHandler` find and fetch it; a named and an imported release newest first; corrupt bytes never supplied; not
 supplied, no secret, another file name refused; off), `SealedModeTests` (the coordinator source on a sealed node, solo,
 not sealed; the feed following a failover with the secret; the site plan through the boot check), `SiteTests` (the plan).
+
+### Phase 163 (a sealed node's tool workers get their weights through the coordinator)
+
+[SealedHuggingFace](../Tools/SealedHuggingFace.cs), the door in [SealedMode](../Configuration/SealedMode.cs), one fix in
+[NodeRelayEndpoints](../../InferHub.Coordinator/Services/NodeRelayEndpoints.cs) and one in `RelaySupply.Tree`. User-picked:
+until 3.124 `Tools:AllowModelDownload` was a door on a sealed node, so whisper, rerank, piper and diffusion ran on weights
+copied onto the box by hand — while 122–124 already carried every other download through the hub.
+
+**D1, load-bearing — the relay says what the first hop of a resolve said.** Hugging Face names a file on the redirect
+(`X-Repo-Commit`, `X-Linked-Etag`, `X-Linked-Size`) and its CDN names nothing; the relay follows the redirect (122 D3),
+so it answered with the CDN's headers. 98's own client never asked for them; `huggingface_hub` refuses a HEAD without
+`X-Repo-Commit`, so **every** `hf_hub_download` through the relay failed (measured on 0.36 and 1.32 — `config.json` came,
+`pytorch_model.bin` did not). Now those three are taken from the first hop when the CDN does not send its own, on a cache
+hit too (123 keys on the same `X-Linked-Etag`). A fix every node on 3.82+ gets from its hub with nothing changed on it.
+
+**D2 — the workers ask a Hugging Face endpoint on the node's loopback, never the hub.** `HF_ENDPOINT` is
+`http://127.0.0.1:{port}/{key}`: every Hugging Face library and piper's urllib honour it, so no worker changed. The
+endpoint forwards GET/HEAD (`Range`, `If-Range`, `Accept`, `Authorization`) to `RelayBase("hf")` through a factory
+client, where `SealedEgressHandler` adds the secret and the certificate proof — **the secret never reaches a Python
+process** (41 D3 is why the environment is cleared). It streams, follows nothing (the hub did), lives as long as the node
+(plain sockets, rule 2), starts only for a sealed node with a coordinator and `Tools:AllowModelDownload`. The workers are
+also told `HF_HUB_DISABLE_XET=1` (Xet would ask a storage host the relay does not know) and `HF_HUB_OFFLINE=0`.
+**The key** (16 random bytes, compared in fixed time) keeps another process on the machine from fetching through this
+node's enrollment; a path with a dot segment, encoded or not, is refused, so a worker cannot reach another hub route. It is
+not a secret from the caller: `huggingface_hub` prints the URL in its errors, and a remote caller cannot use loopback.
+*Rejected:* giving the worker the relay URL and the secret (a credential in a third-party script's environment);
+**rejected:** the node downloading for the worker (a second implementation of every library's cache layout).
+
+**D3 — `Tools:AllowModelDownload` is the consent, and with a coordinator it means "through it".** The 122 door stays for
+a sealed node with no coordinator (`Coordinator:Enabled=false`), with a sentence that says so — `HuggingFace:Enabled`'s
+shape. The `:tools`, `:diffusion` and `:all` images set it true, so a sealed node on them now boots and fetches through
+its hub, where 3.123 refused to start until it was set false. A bubblewrap manifest with `network: false` still cannot
+reach the loopback (83 D2's warning stands).
+
+**D4 — under `Relay:Supply:Only` the worker's error names the admin's fix.** The hub's 404 carries its sentence in a JSON
+body; a HEAD has none, so the endpoint asks again with a GET, then answers `X-Error-Message` (what `huggingface_hub`
+appends to its exception) and `X-Error-Code: RepoNotFound` — the one code 0.36, 1.32 and 2.6 all re-raise rather than
+hide behind "check your internet connection"; `EntryNotFound` would also write a `.no_exist` marker into the worker's
+cache that outlives the supply. The node logs the sentence once per refusal; piper reads the header too. **Found by
+running it:** a supplied repo failed `snapshot_download` with `KeyError: 'pointerSize'` — 124's replayed tree had
+`lfs.oid` and `lfs.size` only; it now carries the pointer's exact size (125 + the digits of the size; 133 for
+`faster-whisper-tiny`'s `model.bin`, as huggingface.co answers).
+
+**Found, not this phase's:** the 3.123 `:tools` and `:all` images resolved PyAV 19.0.2, which removed the
+`metadata_errors` argument faster-whisper 1.2.1 passes — every transcription failed with a `TypeError`. `av==18.0.0` is
+pinned in `python/requirements-tools.txt` and both Dockerfiles now decode a wav at build time. Native Windows workers
+(piper, whisper) answered nothing for 300 s on a first request with or without `Node:Sealed`: not investigated.
+
+**Not covered:** `bg_tts` fetches nothing (its checkpoint is copied by hand), and a worker that downloads with its own
+HTTP code and ignores `HF_ENDPOINT` reaches nothing — `INFERHUB_ALLOW_MODEL_DOWNLOAD` is still the worker's to honour.
+
+Tests: `SealedRelayMeshTests` (Mesh — a fake Hugging Face that redirects to a CDN naming nothing: the HEAD through the
+loopback and the relay carries the first hop's names, the bytes arrive, the fake never sees the secret, no key is a 404
+— red with D1 removed; under `Supply:Only` a HEAD carries `RepoNotFound` and the sentence; dot segments; no coordinator
+no environment), `SealedModeTests` (the door only without a coordinator), `RelaySupplyTests` (`pointerSize`). Live
+(2026-12-05): the 3.123.1 `:tools` image with this node, sealed, behind a hub from source — piper's voice and
+whisper-tiny fetched through the relay, a Bulgarian sentence spoken and transcribed; `Supply:Only` refused both with
+the sentence, then served both once supplied; `huggingface_hub` 0.36.2 in the image and 2.6.0 beside it.

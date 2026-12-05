@@ -247,6 +247,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 160 | [Text jobs across a coordinator cluster](#text-jobs-across-a-coordinator-cluster-v3121) — active-active members pass a job on and find its id on any member; `Jobs:Persistence=postgres` keeps jobs in the cluster's Postgres, so a finished answer outlives the member that ran it; a standby refuses `/api/jobs` (done) | `v3.121.0` |
 | 161 | [A file of requests in, a file of answers out](#a-file-of-requests-in-a-file-of-answers-out-v3122) — OpenAI's Batch API on the fleet: `/v1/files` and `/v1/batches`, lines run a few at a time at `background` priority through the hub's own dispatch path, waiting out a full fleet; in memory by default (done) | `v3.122.0` |
 | 162 | [A batch outlives its hub](#a-batch-outlives-its-hub-v3123) — `Batches:Persistence=file` or `postgres` keeps a batch's record, its answers as they arrive and its output files, never the input; a batch the restart caught comes back `hub_restarted` with the answers it had; a Batches panel and `inferhub_batch*` series (done) | `v3.123.0` |
+| 163 | [Tool weights for a sealed node](#tool-weights-for-a-sealed-node-v3124) — `Tools:AllowModelDownload` on a sealed node with a coordinator: Whisper, Piper, the reranker and the picture models fetch their weights through the hub's relay, its cache and its supply, and never hold the node's secret (done) | `v3.124.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1884,15 +1885,17 @@ Relay__Enabled=true
   network. `LocalApi:Urls` on a wildcard or a public address (loopback or one private address is
   fine). A corpus kept elsewhere. `HuggingFace:Enabled` with no coordinator and no local mirror.
   `Ollama:Supervisor:AutoInstall`, `Update:Check`/`Auto`/`AllowFromHub` from GitHub (3.104+: use `Update:Source=coordinator`),
-  `Tools:AllowModelDownload`, and any `CloudMedia` provider. You get the whole list in one error,
+  `Tools:AllowModelDownload` with no coordinator (3.124+: with one, [it goes through the hub](#tool-weights-for-a-sealed-node-v3124)),
+  and any `CloudMedia` provider. You get the whole list in one error,
   so you fix it in one edit.
 - **"Local"** means loopback, private and link-local addresses, `100.64.0.0/10` (a Tailscale
   mesh), a single-label name (a container, a LAN host), and `.local`, `.lan`, `.internal` and
   `.home.arpa`. A public name counts as outside, even if it resolves to `10.x` today.
 - **Running, every HTTP client of the node refuses a non-local host** other than the coordinator.
   The boot check covers the keys, and this covers any code path the list missed.
-- **Its Ollama stays home.** The Ollama and Python processes the node starts get
-  `OLLAMA_NO_CLOUD=1` (no cloud models, no web search) and `HF_HUB_OFFLINE=1`. Ollama's cloud models
+- **Its Ollama stays home.** The Ollama the node starts gets `OLLAMA_NO_CLOUD=1` (no cloud models,
+  no web search) and `HF_HUB_OFFLINE=1`. Tool workers start with a cleared environment and fetch
+  only what `Tools:AllowModelDownload` allows. Ollama's cloud models
   are never reported to the hub and are refused if asked for by name. If you started that Ollama
   yourself, the node checks its `/api/status` and logs an error until you set `OLLAMA_NO_CLOUD=1`
   there.
@@ -2005,6 +2008,46 @@ The console has a **Supplied models** panel for the same calls.
   `Relay:Supply:DataDirectory` (`/data/supply` in the image). Nothing is evicted; a fetch or an
   import that would leave less than `KeepFreeGiB` (20) free is refused before it starts. A gated
   Hugging Face repo needs the hub's own token in `Relay__Supply__HuggingFaceToken`.
+
+### Tool weights for a sealed node (v3.124+)
+
+Before 3.124 a sealed node refused to start with `Tools:AllowModelDownload` on, so Whisper, Piper,
+the reranker and the picture models ran only on weights somebody copied onto the box. Now, on a
+sealed node with a coordinator, that key means "download through the coordinator", like every other
+download the node makes.
+
+```bash
+# on the node (the :tools, :diffusion and :all images already set the second line)
+Node__Sealed=true
+Tools__AllowModelDownload=true
+# on the coordinator
+Relay__Enabled=true
+```
+
+- **The workers ask the node, and the node asks the hub.** The node opens a Hugging Face endpoint on
+  its own loopback and gives the workers `HF_ENDPOINT` pointing at it. Every Hugging Face library,
+  and Piper's voice fetch, already honours that variable, so no worker changed. The node passes
+  each request to the hub's relay with its own credentials. The enrollment secret never reaches a
+  Python process, and the address carries a random key so other processes on the machine cannot use it.
+- **The relay's cache and supply apply.** With `Relay:Cache`, the second node's Whisper weights come
+  from the hub's disk. With `Relay:Supply:Only`, a worker gets only what the admin supplied, and
+  its error says so:
+  `'hf/api/models/Systran/faster-whisper-tiny/revision/main' is not supplied by this coordinator …
+  an admin supplies a model with POST /api/admin/supply`. Supply it, and the next request works:
+
+  ```http
+  POST /api/admin/supply  {"huggingFace": "Systran/faster-whisper-tiny"}
+  POST /api/admin/supply  {"huggingFace": "rhasspy/piper-voices", "revision": "c10ece1aade47bb51c153c893d14e5bf8e5b7117", "include": ["bg/bg_BG/dimitar/medium/*"]}
+  ```
+
+  A Piper voice is pinned to a commit in its catalogue entry (`python/voices/`), so supply it at
+  that revision, with `include` naming just its folder: the repository holds every voice.
+- **Hub fixes every sealed node gets.** The relay now returns what Hugging Face says about a file on
+  the first hop of a download (its commit, sha256 and size), which `huggingface_hub` requires and the
+  CDN does not send. A supplied repository's file list now carries the field `snapshot_download`
+  reads. Neither change needs anything on the node.
+- **With no coordinator it is still refused**, with a sentence that says so. A manifest sandboxed
+  with `network: false` cannot reach the loopback either, and the node warns about it as before.
 
 ### A sealed node updates through its coordinator (v3.104+)
 
@@ -5781,7 +5824,7 @@ usual (`Coordinator__EnrollmentSecret`, `Node__Name`, etc.).
 | `Tools:QueueMaxWaitSeconds` | `30` | How long a request waits for a free worker before `503` + `Retry-After`. |
 | `Tools:CancelGraceSeconds` | `20` | v3.15. How long a worker gets to honour a `cancel` frame before it is terminated and restarted. Killing it immediately would be simpler and is wrong: a diffusion worker holds weights that took tens of seconds to load, so killing it to abandon **one** job punishes the **next** caller, and it gets worse with every model your catalogue gains. See [A job that takes two minutes](#a-job-that-takes-two-minutes-v315). |
 | `Tools:Speech:Voices` | `[]` | v3.55. Voice ids from the catalogue (`python/voices/`) to fetch when missing, e.g. `bg_BG-dimitar-medium`. Nothing is fetched unless named. Each file is checked against its pinned sha256 before it is installed, and the voice is offered when it lands, without a restart. Needs `Tools:AllowModelDownload`. An id that is not letters, digits, `_` and `-` fails startup. |
-| `Tools:AllowModelDownload` | `false` | v3.10. May a worker fetch weights it does not have? The **third** consent — `Enabled` is the feature, `Allowed` is these tools, this is reaching the internet from a box you may have air-gapped. `true` in the `:tools` image. With it off, a worker that needs missing weights fails the **job** naming this key and the pre-fetch command. |
+| `Tools:AllowModelDownload` | `false` | v3.10. May a worker fetch weights it does not have? The **third** consent — `Enabled` is the feature, `Allowed` is these tools, this is reaching the internet from a box you may have air-gapped. `true` in the `:tools` image. With it off, a worker that needs missing weights fails the **job** naming this key and the pre-fetch command. On a sealed node (v3.124+) it fetches through the coordinator's relay, and without a coordinator it is refused at boot. |
 | `Tools:MaxStartAttempts` | `3` | Start attempts per `RestartWindow` before a tool's pool gives up, withdraws its capabilities and drops to probing. |
 | `Tools:RestartWindow` | `00:10:00` | The budget's window. |
 | `Tools:RestartBackoff` | `00:00:10` | Wait before the second and later attempts; doubles each time. |

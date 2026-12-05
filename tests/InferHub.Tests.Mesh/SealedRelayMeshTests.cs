@@ -6,6 +6,7 @@ using InferHub.Coordinator.Services;
 using InferHub.Node.Backends;
 using InferHub.Node.Backends.HuggingFace;
 using InferHub.Node.Configuration;
+using InferHub.Node.Tools;
 using InferHub.Shared.Contracts;
 using InferHub.Shared.HuggingFace;
 using Microsoft.AspNetCore.Builder;
@@ -129,6 +130,105 @@ public class SealedRelayMeshTests
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(hub.Url + "/health")).StatusCode);
     }
 
+    [Fact]
+    public async Task AToolWorkersDownloadGoesThroughTheLoopbackAndKeepsTheFirstHopsNames()
+    {
+        // Phase 163: Hugging Face names a file on the first hop of a resolve and its CDN does not; huggingface_hub
+        // refuses a HEAD with no X-Repo-Commit. The relay follows the redirect, so it must say the first hop's names.
+        await using var hf = await CdnHuggingFace.StartAsync();
+        await using var hub = await RelayHub.StartAsync(hf.Url, "http://127.0.0.1:9/");
+        await using var tool = ToolEndpoint.Start(hub.Egress());
+        var environment = tool.Endpoint.WorkerEnvironment();
+        var root = environment["HF_ENDPOINT"];
+
+        Assert.Equal("1", environment["HF_HUB_DISABLE_XET"]);
+        Assert.Equal("0", environment["HF_HUB_OFFLINE"]);
+        Assert.DoesNotContain(environment.Values, value => value.Contains(Secret));
+
+        using var worker = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+        using var head = new HttpRequestMessage(HttpMethod.Head, $"{root}/org/tiny/resolve/main/model.bin");
+        var named = await worker.SendAsync(head);
+
+        Assert.Equal(HttpStatusCode.OK, named.StatusCode);
+        Assert.Equal(CdnHuggingFace.Commit, named.Headers.GetValues("X-Repo-Commit").Single());
+        Assert.Equal($"\"{hf.Sha}\"", named.Headers.GetValues("X-Linked-Etag").Single());
+        Assert.Equal(hf.Blob.Length.ToString(), named.Headers.GetValues("X-Linked-Size").Single());
+
+        Assert.Equal(hf.Blob, await worker.GetByteArrayAsync($"{root}/org/tiny/resolve/main/model.bin"));
+        Assert.Equal(2, hf.CdnHits);
+
+        // The secret went from the node to the hub and no further; the worker never held it.
+        Assert.False(hf.SawSecret);
+
+        // Another process on the machine without the key gets nothing.
+        var stranger = await worker.GetAsync($"http://127.0.0.1:{tool.Endpoint.Port}/org/tiny/resolve/main/model.bin");
+        Assert.Equal(HttpStatusCode.NotFound, stranger.StatusCode);
+        Assert.Equal(2, hf.CdnHits);
+    }
+
+    [Fact]
+    public async Task UnderSupplyOnlyAToolWorkerIsToldWhatTheAdminDoes()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "inferhub-163-" + Guid.NewGuid().ToString("N"));
+        await using var hf = await CdnHuggingFace.StartAsync();
+        await using var hub = await RelayHub.StartAsync(hf.Url, "http://127.0.0.1:9/", options => options.Supply = new RelaySupplyOptions
+        {
+            Enabled = true,
+            Only = true,
+            DataDirectory = Path.Combine(directory, "supply"),
+            ImportDirectory = Path.Combine(directory, "import")
+        });
+        await using var tool = ToolEndpoint.Start(hub.Egress());
+        var root = tool.Endpoint.WorkerEnvironment()["HF_ENDPOINT"];
+        using var worker = new HttpClient();
+
+        // A HEAD has no body, so the sentence rides X-Error-Message — what huggingface_hub appends to its exception; and
+        // RepoNotFound is the code every version re-raises rather than hiding it behind "check your internet connection".
+        using var head = new HttpRequestMessage(HttpMethod.Head, $"{root}/org/tiny/resolve/main/model.bin");
+        var refused = await worker.SendAsync(head);
+
+        Assert.Equal(HttpStatusCode.NotFound, refused.StatusCode);
+        Assert.Equal("RepoNotFound", refused.Headers.GetValues("X-Error-Code").Single());
+        Assert.Contains("POST /api/admin/supply", refused.Headers.GetValues("X-Error-Message").Single());
+        Assert.Equal(0, hf.CdnHits);
+
+        Directory.Delete(directory, recursive: true);
+    }
+
+    [Theory]
+    [InlineData("org/tiny/resolve/main/model.bin", true)]
+    [InlineData("api/models/org/tiny/revision/main?expand=siblings", true)]
+    [InlineData("org/../../api/status", false)]
+    [InlineData("org/%2e%2e/%2E%2E/api/status", false)]
+    [InlineData("./org/tiny", false)]
+    public async Task OnlyAPathUnderTheRelayIsForwarded(string rest, bool forwarded)
+    {
+        await using var hub = await RelayHub.StartAsync("http://127.0.0.1:9/", "http://127.0.0.1:9/");
+        await using var tool = ToolEndpoint.Start(hub.Egress());
+        var target = tool.Endpoint.Target($"/{tool.Endpoint.Key}/{rest}");
+
+        Assert.Equal(forwarded, target is not null);
+        Assert.Null(tool.Endpoint.Target($"/{new string('0', 32)}/{rest}"));
+        Assert.Null(tool.Endpoint.Target($"/{rest}"));
+
+        if (target is not null)
+        {
+            Assert.StartsWith(hub.Url + "/node/relay/hf/", target.AbsoluteUri);
+        }
+    }
+
+    [Fact]
+    public async Task WithoutACoordinatorAWorkerIsToldNothing()
+    {
+        var egress = new SealedEgress(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Coordinator:Enabled"] = "false" })
+            .Build());
+        await using var tool = ToolEndpoint.Start(egress);
+
+        Assert.Empty(tool.Endpoint.WorkerEnvironment());
+        Assert.Equal(0, tool.Endpoint.Port);
+    }
+
     private static HttpClient Sealed(SealedEgress egress)
         => new(new SealedEgressHandler(egress) { InnerHandler = new SocketsHttpHandler() });
 
@@ -142,11 +242,12 @@ public class SealedRelayMeshTests
 
         public System.Collections.Concurrent.ConcurrentQueue<string> Relayed { get; } = new();
 
-        public static async Task<RelayHub> StartAsync(string huggingFace, string registry)
+        public static async Task<RelayHub> StartAsync(string huggingFace, string registry, Action<RelayOptions>? configure = null)
         {
             var hub = new RelayHub();
             hub.Options.HuggingFace = huggingFace;
             hub.Options.OllamaRegistry = registry;
+            configure?.Invoke(hub.Options);
 
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -205,6 +306,97 @@ public class SealedRelayMeshTests
 
             public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
                 => lines.Enqueue(formatter(state, exception));
+        }
+    }
+
+    /// <summary>The sealed node's endpoint for tool workers over the factory a sealed node composes (163).</summary>
+    private sealed class ToolEndpoint : IAsyncDisposable
+    {
+        private readonly ServiceProvider services;
+
+        private ToolEndpoint(ServiceProvider services) => this.services = services;
+
+        public SealedHuggingFace Endpoint => services.GetRequiredService<SealedHuggingFace>();
+
+        public static ToolEndpoint Start(SealedEgress egress)
+        {
+            var collection = new ServiceCollection();
+            collection.AddLogging();
+            collection.AddSingleton(egress);
+            collection.AddSingleton<SealedHuggingFace>();
+            collection.AddHttpClient(SealedHuggingFace.ClientName)
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+            collection.ConfigureHttpClientDefaults(http =>
+                http.AddHttpMessageHandler(provider => new SealedEgressHandler(provider.GetRequiredService<SealedEgress>())));
+            return new ToolEndpoint(collection.BuildServiceProvider());
+        }
+
+        public ValueTask DisposeAsync() => services.DisposeAsync();
+    }
+
+    /// <summary>
+    /// Hugging Face as it answers a resolve: a redirect naming the file (commit, sha256, size) to a CDN that names
+    /// nothing of the kind.
+    /// </summary>
+    private sealed class CdnHuggingFace : IAsyncDisposable
+    {
+        public const string Commit = "89abcdef0123456789abcdef0123456789abcdef";
+
+        private WebApplication app = null!;
+        private int cdnHits;
+
+        public byte[] Blob { get; } = FakeHuggingFace.Bytes(40_000, 11);
+
+        public string Sha => Convert.ToHexStringLower(SHA256.HashData(Blob));
+
+        public string Url { get; private set; } = null!;
+
+        public int CdnHits => Volatile.Read(ref cdnHits);
+
+        public bool SawSecret { get; private set; }
+
+        public static async Task<CdnHuggingFace> StartAsync()
+        {
+            var fake = new CdnHuggingFace();
+            var builder = WebApplication.CreateBuilder();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Logging.ClearProviders();
+            fake.app = builder.Build();
+            fake.app.Use(async (context, next) =>
+            {
+                fake.SawSecret |= context.Request.Headers.ContainsKey(NodeRelay.SecretHeader);
+                await next();
+            });
+
+            fake.app.MapMethods("/org/tiny/resolve/main/model.bin", [HttpMethods.Get, HttpMethods.Head], (HttpContext context) =>
+            {
+                context.Response.Headers["X-Repo-Commit"] = Commit;
+                context.Response.Headers["X-Linked-Etag"] = $"\"{fake.Sha}\"";
+                context.Response.Headers["X-Linked-Size"] = fake.Blob.Length.ToString();
+                return Results.Redirect($"{fake.Url}/cdn/{fake.Sha}?X-Amz-Signature=secret", permanent: false, preserveMethod: true);
+            });
+
+            fake.app.MapMethods("/cdn/{sha}", [HttpMethods.Get, HttpMethods.Head], async (HttpContext context) =>
+            {
+                Interlocked.Increment(ref fake.cdnHits);
+                context.Response.Headers.ETag = "\"cdn-etag\"";
+                context.Response.ContentLength = fake.Blob.Length;
+
+                if (!HttpMethods.IsHead(context.Request.Method))
+                {
+                    await context.Response.Body.WriteAsync(fake.Blob);
+                }
+            });
+
+            await fake.app.StartAsync();
+            fake.Url = fake.app.Urls.First();
+            return fake;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
         }
     }
 

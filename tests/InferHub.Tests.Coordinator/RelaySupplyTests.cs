@@ -103,6 +103,8 @@ public sealed class RelaySupplyTests : IDisposable
             Assert.Equal("sub/tiny.gguf", file.GetProperty("path").GetString());
             // Every file carries the sha256 it was checked against, so the node checks it too (98).
             Assert.Equal(sha, file.GetProperty("lfs").GetProperty("oid").GetString());
+            // 163: huggingface_hub reads lfs.pointerSize and raises KeyError without it — a supplied snapshot_download failed.
+            Assert.Equal(RelaySupply.LfsPointerSize(file.GetProperty("size").GetInt64()), file.GetProperty("lfs").GetProperty("pointerSize").GetInt64());
         }
 
         var resolve = supply.Find(NodeRelay.HuggingFace, $"org/Tiny/resolve/{Commit}/sub/tiny.gguf")!;
@@ -181,6 +183,13 @@ public sealed class RelaySupplyTests : IDisposable
 
     private RelaySupply Supply()
         => new(new Fixed(new RelayOptions { Enabled = true, Supply = { Enabled = true, DataDirectory = directory, KeepFreeGiB = 0 } }), NullLogger<RelaySupply>.Instance);
+
+    [Theory]
+    [InlineData(75_538_270, 133)]
+    [InlineData(5, 126)]
+    public void AnLfsPointerIsTheSizeGitLfsWouldWrite(long size, long pointer)
+        // 133 is what huggingface.co answers for Systran/faster-whisper-tiny's model.bin (75 538 270 bytes).
+        => Assert.Equal(pointer, RelaySupply.LfsPointerSize(size));
 
     private static (byte[] Bytes, string Sha) Blob(RelaySupply supply, string text)
     {

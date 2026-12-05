@@ -49,15 +49,20 @@ internal sealed class ProcessToolRuntime : IToolRuntime, IHostedService, IAsyncD
     /// <summary>Phase 85. Null or disabled: every pool keeps its warm workers, as before.</summary>
     private readonly Resources.GpuArbiter? arbiter;
 
+    /// <summary>Phase 163. Only on a sealed node: where its workers download, when they may download at all.</summary>
+    private readonly SealedHuggingFace? sealedHub;
+
     public ProcessToolRuntime(
         IOptions<ToolOptions> toolOptions,
         TimeProvider time,
         ILoggerFactory loggerFactory,
         ILogger<ProcessToolRuntime> logger,
         IOptions<NodeOptions>? nodeOptions = null,
-        Resources.GpuArbiter? arbiter = null)
+        Resources.GpuArbiter? arbiter = null,
+        SealedHuggingFace? sealedHub = null)
     {
         this.arbiter = arbiter is { Enabled: true } ? arbiter : null;
+        this.sealedHub = sealedHub;
 
         options = toolOptions.Value;
 
@@ -363,7 +368,8 @@ internal sealed class ProcessToolRuntime : IToolRuntime, IHostedService, IAsyncD
                 time,
                 loggerFactory.CreateLogger($"InferHub.Node.Tools.{manifest.Id}"),
                 vram.BudgetMiB,
-                vram.HeadroomMiB);
+                vram.HeadroomMiB,
+                options.AllowModelDownload ? sealedHub?.WorkerEnvironment() : null);
 
             pool.CapabilitiesChanged += RaiseCapabilitiesChanged;
 

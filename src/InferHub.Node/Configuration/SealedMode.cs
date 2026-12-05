@@ -211,9 +211,10 @@ public static class SealedMode
                 : $"Update:Check/Auto/AllowFromHub download releases from GitHub. {why} updates from its coordinator's supplied releases (Update:Source=coordinator), from a feed on this network, or by hand.");
         }
 
-        if (configuration.GetValue<bool>("Tools:AllowModelDownload"))
+        // Phase 163: with a coordinator, a worker's download goes to a loopback endpoint that asks the hub's relay.
+        if (configuration.GetValue<bool>("Tools:AllowModelDownload") && !coordinator)
         {
-            doors.Add($"Tools:AllowModelDownload lets a tool worker fetch weights from the internet. {why} runs tools on weights already on disk.");
+            doors.Add($"Tools:AllowModelDownload lets a tool worker fetch weights, and this node has no coordinator to fetch through. {why} downloads them through its coordinator's Relay, or runs tools on weights already on disk.");
         }
 
         // Phase 138: a community group passes prompts and activations through machines of other owners. The track's
