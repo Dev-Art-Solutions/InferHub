@@ -576,7 +576,7 @@ running it:** a supplied repo failed `snapshot_download` with `KeyError: 'pointe
 **Found, not this phase's:** the 3.123 `:tools` and `:all` images resolved PyAV 19.0.2, which removed the
 `metadata_errors` argument faster-whisper 1.2.1 passes — every transcription failed with a `TypeError`. `av==18.0.0` is
 pinned in `python/requirements-tools.txt` and both Dockerfiles now decode a wav at build time. Native Windows workers
-(piper, whisper) answered nothing for 300 s on a first request with or without `Node:Sealed`: not investigated.
+(piper, whisper) answered nothing for 300 s on a first request with or without `Node:Sealed`: the read loop's pending read on stdin held numpy's load — 164 D1 in `python/CLAUDE.md`.
 
 **Not covered:** `bg_tts` fetches nothing (its checkpoint is copied by hand), and a worker that downloads with its own
 HTTP code and ignores `HF_ENDPOINT` reaches nothing — `INFERHUB_ALLOW_MODEL_DOWNLOAD` is still the worker's to honour.

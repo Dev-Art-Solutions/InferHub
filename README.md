@@ -248,6 +248,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 161 | [A file of requests in, a file of answers out](#a-file-of-requests-in-a-file-of-answers-out-v3122) — OpenAI's Batch API on the fleet: `/v1/files` and `/v1/batches`, lines run a few at a time at `background` priority through the hub's own dispatch path, waiting out a full fleet; in memory by default (done) | `v3.122.0` |
 | 162 | [A batch outlives its hub](#a-batch-outlives-its-hub-v3123) — `Batches:Persistence=file` or `postgres` keeps a batch's record, its answers as they arrive and its output files, never the input; a batch the restart caught comes back `hub_restarted` with the answers it had; a Batches panel and `inferhub_batch*` series (done) | `v3.123.0` |
 | 163 | [Tool weights for a sealed node](#tool-weights-for-a-sealed-node-v3124) — `Tools:AllowModelDownload` on a sealed node with a coordinator: Whisper, Piper, the reranker and the picture models fetch their weights through the hub's relay, its cache and its supply, and never hold the node's secret (done) | `v3.124.0` |
+| 164 | [Tool workers on Windows answer their first request](#tools-on-a-node-v39) — the reference library reads the protocol from a private copy of the pipe, so a worker loading numpy on Windows no longer waits 300 s for the node's next frame; Whisper falls back to the CPU at load when the card has no CUDA runtime (done) | `v3.125.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -2497,6 +2498,17 @@ manifest that names no branch for this node's platform is refused by name (logge
 stays up); `workdir` is optional, so a missing branch there resolves to "unset" rather than a
 refusal. The shipped `whisper.json`/`piper.json` are unchanged and stay POSIX-only — they are the
 `:tools` image's own manifests, and there is no Windows build of that image.
+
+**Before 3.125, a worker run this way on Windows could hang on its first request** if that request
+was the first thing to load a library like numpy (Piper and Whisper both do): it waited until the
+node sent the next frame, which was the cancel 300 s later. Two fixes:
+
+- From 3.125 the reference library moves the protocol pipe off the worker's standard input, so loading
+  a library no longer waits for the read loop. Every worker that uses `python/inferhub_worker/` gets
+  this, yours included. A worker with its own read loop should copy `_protocol_stdin`.
+- Whisper on a machine with a GPU but no CUDA 12 runtime now falls back to the CPU when it loads the
+  model. Before, it failed the first request and hung on the second. To use the card, put the CUDA
+  runtime's `bin` folder on `PATH` in the manifest's `env`.
 
 ### Why a subprocess and not a library
 

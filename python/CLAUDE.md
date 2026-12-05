@@ -559,7 +559,7 @@ request thread, which sidesteps the whole hazard class rather than working aroun
 it — and means `ready` genuinely means ready rather than "ready, plus a surprise multi-second import
 for whoever's first request." **Whisper/Piper's own lazy-import shape is left exactly as it is**:
 changing a working pattern to guard against an unconfirmed-on-Linux hazard would be fixing something
-that has never actually failed, on the strength of a Windows-only repro.
+that has never actually failed, on the strength of a Windows-only repro. **It failed in 163, and 164 D1 fixed the cause in the library** (below).
 
 After the fix, verified for real: a leave-policy passage scored `7.46` against "how much annual
 leave," an unrelated one `-11.23` — correct ranking; a bad-model request refused `invalid_request`,
@@ -633,7 +633,7 @@ persisted. `import nemo.collections.tts.models` had to be forced at module scope
 `bg_tts_worker.py` itself, ahead of `CodecV5`'s own import, before `ready` stopped lying about being
 ready. Not confirmed as Windows-specific here the way phase-80 D5's was (no Linux box was available
 to cross-check this worker either) — the fix costs nothing on Linux and everything on Windows, so it
-stays regardless.
+stays regardless. The cause is 164 D1, fixed in the library.
 
 **D5 — NeMo's own logger binds a `StreamHandler` directly to the `sys.stdout` object at import
 time, and `contextlib.redirect_stdout` does nothing to it.** Found immediately after D4 stopped the
@@ -830,3 +830,32 @@ mismatch check.
 > default 0.75 keeps the palette and the coastline and *replaces the subject*. The test lighthouse
 > came back as a castle. With no prompt to hold it, strength alone decides how much survives.
 > Callers who want the same subject should send a lower `X-InferHub-Image-Strength`.
+
+### Phase 164 (a worker run natively on Windows answers its first request) — also load-bearing
+
+**D1 — On Windows, `Worker.run()` reads the protocol from a private copy of the pipe and leaves NUL
+on the standard input. This is the cause 80 D5 and 84 D4 worked around, fixed once for every
+worker.** Measured with a Python driver over pipes and `faulthandler` on a timer: while the read loop
+sits in `readline()` — a synchronous `ReadFile` on the stdin pipe — `GetFileInformationByHandleEx`
+on the standard input waits until that read returns (`GetFileType`, `fstat`,
+`GetFileInformationByHandle`, `GetConsoleMode` and `PeekNamedPipe` do not). numpy's OpenBLAS is built
+with mingw, whose runtime asks the standard handles that question while it loads; so a request
+thread importing numpy (Piper, Whisper, anything on onnxruntime) sat in `LoadLibrary` until the next
+frame arrived — the node's cancel, 300 s later (163's "not investigated"). `_protocol_stdin` dups fd
+0 (not inheritable), points fd 0 and `SetStdHandle(STD_INPUT_HANDLE)` at NUL, and reads the copy with
+`sys.stdin`'s own encoding. Both halves are needed — measured: the copy alone or the redirect alone
+still hangs. Only the real `sys.stdin` is moved; a stream a caller passes is not; Linux is untouched.
+A child process a worker starts no longer inherits the protocol pipe as its stdin either.
+**Rejected: 80 D5's module-scope imports in Piper and Whisper** — two workers fixed and the next one
+written by an operator left to find it. **Rejected: an overlapped pipe from the node** — Python's
+synchronous `ReadFile` on an overlapped handle is not defined. 80 D5's and 84 D4's boot-time imports
+stay: they make `ready` mean ready. `PythonWorkerProtocolTests.ARequestThreadAskingTheStandardInputIsNotHeldByTheReadLoop`
+(echo's `ask-stdin`) is red on Windows with D1 removed, and passes trivially on Linux.
+
+**D2 — Whisper on a card proves the CUDA runtime at load with one second of silence.** Found by
+running D1: on a box whose driver sees a card and has no CUDA 12 runtime, CTranslate2 on Windows
+loads cuBLAS on the first *encode*, not in `WhisperModel(...)` as on Linux — so the load-time CPU
+fallback never ran, the first request failed naming `cublas64_12.dll` and the second hung inside the
+library until the hub's deadline. The silence makes the runtime load where the fallback catches it.
+**Rejected: catching per request and reloading** — the second call hangs, so there is no second
+catch. Costs one short encode on a first load on a working card.

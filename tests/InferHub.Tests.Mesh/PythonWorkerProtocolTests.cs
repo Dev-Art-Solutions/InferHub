@@ -196,4 +196,60 @@ public class PythonWorkerProtocolTests
 
         Assert.True(answered, "the worker did not survive the cancel");
     }
+
+    /// <summary>
+    /// <b>Phase 164.</b> A request thread may ask the standard input what a native library's runtime
+    /// asks while it loads, and get its answer at once.
+    /// </summary>
+    /// <remarks>
+    /// On Windows that question (<c>GetFileInformationByHandleEx</c>) waited behind the read loop's
+    /// pending read on the protocol pipe until the next frame arrived — so piper's and whisper's first
+    /// request, loading numpy, sat 300 s until the node's cancel freed it. Nothing else is written to
+    /// the worker while this runs, which is the condition: one frame from the node would release it and
+    /// the test would pass on a broken library. Passes trivially off Windows, where nothing waits.
+    /// </remarks>
+    [PythonWorkerFact]
+    public async Task ARequestThreadAskingTheStandardInputIsNotHeldByTheReadLoop()
+    {
+        var python = PythonWorkerTestGate.Interpreter!;
+
+        using var scratch = new ToolWorkerFixture.TempDirectory();
+        var options = ToolWorkerFixture.Options(scratch.Path, "pyecho");
+
+        await using var pool = new ToolWorkerPool(
+            EchoManifest(python),
+            options,
+            TimeProvider.System,
+            NullLogger.Instance);
+
+        await pool.StartAsync(CancellationToken.None);
+        await using var lease = await pool.AcquireAsync(CancellationToken.None);
+
+        var ask = new ToolFrame
+        {
+            Type = ToolFrameTypes.Request,
+            Id = "ask",
+            Capability = "echo",
+            Model = "echo",
+            Payload = System.Text.Json.JsonSerializer.SerializeToElement(
+                new { behaviour = "ask-stdin" }, ToolProtocol.Json)
+        };
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        ToolFrame? result = null;
+
+        try
+        {
+            await foreach (var frame in lease.ExecuteAsync(ask, deadline.Token))
+            {
+                result = frame.Type is ToolFrameTypes.Result ? frame : result;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        Assert.True(result is not null, "the request thread was held by the read loop for 15 s");
+        Assert.True(result!.Payload!.Value.GetProperty("askedSeconds").GetDouble() < 5);
+    }
 }

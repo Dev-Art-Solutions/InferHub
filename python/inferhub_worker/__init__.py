@@ -308,6 +308,9 @@ class Worker:
         # the iterator protocol keeps a read-ahead buffer nothing else can see.
         worker_thread: threading.Thread | None = None
 
+        if self._stdin is sys.stdin:
+            self._stdin = _protocol_stdin(self._stdin)
+
         while self._running:
             line = self._stdin.readline()
 
@@ -445,6 +448,39 @@ class Worker:
 
     def _on_terminate(self, *_: Any) -> None:
         self._running = False
+
+
+def _protocol_stdin(stdin: Any) -> Any:
+    """
+    On Windows, read the protocol from a private copy of the pipe and leave NUL as standard input
+    (phase 164). Anywhere else, ``stdin`` unchanged.
+
+    The read loop parks in a synchronous ``ReadFile`` on the pipe, and Windows serialises some
+    queries on that pipe behind it: ``GetFileInformationByHandleEx`` on the standard input waits
+    until the read returns (measured). Loading numpy's compiled core on a request thread waits the
+    same way — mingw's runtime, which its OpenBLAS is built with, asks the standard handles that
+    question to tell an MSYS terminal from a pipe. So piper's and whisper's first request, which
+    imports numpy, hung until the NEXT frame arrived: a cancel, 300 s later. Phases 80 and 84 met
+    it and moved one worker's imports to boot; this is the cause, for every worker. Nothing that
+    asks ``GetStdHandle`` reaches the protocol pipe now, a child process no longer inherits it as
+    its stdin, and the private copy is not inheritable.
+    """
+    if os.name != "nt" or stdin is None:
+        return stdin
+
+    try:
+        import ctypes
+        import msvcrt
+
+        private = os.dup(stdin.fileno())
+        nul = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nul, 0)
+        os.close(nul)
+        ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))  # STD_INPUT_HANDLE
+    except (OSError, ValueError, AttributeError):
+        return stdin  # not a real descriptor (a test's stream): nothing to move
+
+    return open(private, "r", encoding=stdin.encoding, errors=stdin.errors)
 
 
 def _split(answer: Any) -> tuple[dict[str, Any], list[File]]:

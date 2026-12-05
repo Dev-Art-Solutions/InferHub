@@ -175,7 +175,18 @@ def load(model: str):
     log(f"loading {model} ({size}) on {where}/{compute}")
 
     try:
-        _loaded[model] = build(where, compute)
+        built = build(where, compute)
+
+        if where == "cuda":
+            # Phase 164, found by running it on Windows: there CTranslate2 loads cuBLAS on the first
+            # ENCODE, not at load, so a box without the runtime built a model that failed its first
+            # request and hung inside the library on the second until the node's deadline. One
+            # second of silence makes the runtime load here, where the fallback below can catch it.
+            import numpy
+
+            list(built.transcribe(numpy.zeros(16000, dtype=numpy.float32), without_timestamps=True)[0])
+
+        _loaded[model] = built
     except Exception as error:  # noqa: BLE001
         # FOUND BY RUNNING THE IMAGE. `get_cuda_device_count()` counts what the *driver* can see;
         # CTranslate2 additionally needs the CUDA *runtime* — libcublas, libcudart — and a box that
@@ -188,7 +199,7 @@ def load(model: str):
                 f"CUDA is visible but unusable ({type(error).__name__}: {error}). "
                 "Falling back to the CPU — transcription will work and will be several times "
                 "slower. On a bare-metal node, put your CUDA runtime on the worker's "
-                "LD_LIBRARY_PATH via the manifest's 'env'.",
+                "LD_LIBRARY_PATH (PATH on Windows) via the manifest's 'env'.",
                 "warning",
             )
 

@@ -84,6 +84,24 @@ def handle(request):
 
         return {"slept": steps * step_ms / 1000.0, "steps": steps}
 
+    # Phase 164. `{"behaviour": "ask-stdin"}` asks the standard input what a native library's runtime
+    # asks while it loads (mingw's, under numpy's OpenBLAS). On Windows that question waited behind
+    # the read loop's pending read until the next frame arrived; the answer says how long it took.
+    if request.payload.get("behaviour") == "ask-stdin":
+        started = time.monotonic()
+
+        if os.name == "nt":
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetStdHandle.restype = ctypes.c_void_p
+            info = ctypes.create_string_buffer(64)
+            kernel32.GetFileInformationByHandleEx(
+                ctypes.c_void_p(kernel32.GetStdHandle(-10)), 1, info, len(info)  # FileStandardInfo
+            )
+
+        return {"askedSeconds": round(time.monotonic() - started, 3)}
+
     payload = {"echoed": request.payload, "model": request.model}
 
     if not request.files:
