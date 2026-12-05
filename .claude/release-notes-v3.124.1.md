@@ -27,4 +27,10 @@ the file's names (`X-Repo-Commit`, `X-Linked-Etag`, `X-Linked-Size`) from that f
 
 ## Published image check
 
-(filled in after the release)
+`inferhub-coordinator:3.124.1` and `inferhub-node:3.124.1-tools` (revision `4a6e5f2`) from GHCR, on one Docker network,
+with `Node:Sealed=true` and fresh volumes:
+
+- `/v1/rerank` with `ms-marco-minilm-l6` fetched `cross-encoder/ms-marco-MiniLM-L-6-v2` through the relay (the hub logged
+  each HEAD and GET under that name) and ranked "Sofia is the capital … of Bulgaria" at 8.48 and the Paris passage at
+  −7.13, for "What is the capital of Bulgaria?". The same request failed on 3.124.0.
+- After `docker kill` and `docker start`, `/v1/audio/speech` and `/v1/audio/transcriptions` both answered.
