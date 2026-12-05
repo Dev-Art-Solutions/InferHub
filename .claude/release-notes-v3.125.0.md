@@ -61,3 +61,16 @@ removed, the test fails on Windows after 15 s. Full suite: 3162 passed, 83 skipp
   own manifests and venv. This release makes that work; it does not ship it.
 - The diffusion, rerank and `bg_tts` workers on Windows were not run again. They already imported their heavy libraries
   at startup (80, 84) and now also get the library fix.
+
+## Published image check
+
+The node's `/app` and the Python library and workers (`/opt/inferhub/inferhub_worker`, `/opt/inferhub/tools`) taken from
+GHCR's `inferhub-node:*-tools` through the registry API, run natively on this Windows box behind a coordinator, with
+manifests pointing at the extracted workers:
+
+- **`3.124.1-tools`** (revision `4a6e5f2`): `/v1/audio/speech` returned **504 after 300 s**; the node log shows Piper's
+  cancel and `did not answer within 300s`.
+- **`3.125.0-tools`** (revision `fdceb25`): speech **1.03 s**, then 0.14 s; transcription 2.6 s, then 0.34 s, in Bulgarian,
+  with Whisper's CPU fallback line in the log.
+
+The images themselves were not run in Docker: their workers run on Linux, where the library change does nothing.
