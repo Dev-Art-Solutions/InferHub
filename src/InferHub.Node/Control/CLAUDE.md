@@ -537,8 +537,13 @@ copied onto the box by hand — while 122–124 already carried every other down
 (`X-Repo-Commit`, `X-Linked-Etag`, `X-Linked-Size`) and its CDN names nothing; the relay follows the redirect (122 D3),
 so it answered with the CDN's headers. 98's own client never asked for them; `huggingface_hub` refuses a HEAD without
 `X-Repo-Commit`, so **every** `hf_hub_download` through the relay failed (measured on 0.36 and 1.32 — `config.json` came,
-`pytorch_model.bin` did not). Now those three are taken from the first hop when the CDN does not send its own, on a cache
-hit too (123 keys on the same `X-Linked-Etag`). A fix every node on 3.82+ gets from its hub with nothing changed on it.
+`pytorch_model.bin` did not). Now those three are taken from the hop that hands off to the CDN when the CDN does not send
+its own, on a cache hit too (123 keys on the same `X-Linked-Etag`). A fix every node on 3.82+ gets from its hub with
+nothing changed on it. **That hop is not always the first (v3.124.1, found on the published image):** a renamed repository
+answers a resolve with a *relative* 307 to its new name, naming nothing — `cross-encoder/ms-marco-MiniLM-L-6-v2` is now
+`…-L6-v2`, and the reranker's weights failed. `UpstreamHopAsync` follows relative redirects (the upstream's own) and stops
+at the first absolute one (the hand-off); the raw `Location` is read, because .NET on Linux can parse `/a/b` as a `file://`
+URI. The 123 digest is read from the same hop, so a renamed repository's files are now cached too.
 
 **D2 — the workers ask a Hugging Face endpoint on the node's loopback, never the hub.** `HF_ENDPOINT` is
 `http://127.0.0.1:{port}/{key}`: every Hugging Face library and piper's urllib honour it, so no worker changed. The

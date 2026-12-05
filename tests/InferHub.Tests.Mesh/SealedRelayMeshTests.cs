@@ -157,13 +157,22 @@ public class SealedRelayMeshTests
         Assert.Equal(hf.Blob, await worker.GetByteArrayAsync($"{root}/org/tiny/resolve/main/model.bin"));
         Assert.Equal(2, hf.CdnHits);
 
+        // v3.124.1: under a repository's old name the names are on the second hop — the last on Hugging Face's own host
+        // (found on the published image: cross-encoder/ms-marco-MiniLM-L-6-v2 is now …-L6-v2).
+        using var renamed = new HttpRequestMessage(HttpMethod.Head, $"{root}/org/old-name/resolve/main/model.bin");
+        var moved = await worker.SendAsync(renamed);
+        Assert.Equal(HttpStatusCode.OK, moved.StatusCode);
+        Assert.Equal(CdnHuggingFace.Commit, moved.Headers.GetValues("X-Repo-Commit").Single());
+        Assert.Equal($"\"{hf.Sha}\"", moved.Headers.GetValues("X-Linked-Etag").Single());
+        Assert.Equal(3, hf.CdnHits);
+
         // The secret went from the node to the hub and no further; the worker never held it.
         Assert.False(hf.SawSecret);
 
         // Another process on the machine without the key gets nothing.
         var stranger = await worker.GetAsync($"http://127.0.0.1:{tool.Endpoint.Port}/org/tiny/resolve/main/model.bin");
         Assert.Equal(HttpStatusCode.NotFound, stranger.StatusCode);
-        Assert.Equal(2, hf.CdnHits);
+        Assert.Equal(3, hf.CdnHits);
     }
 
     [Fact]
@@ -374,6 +383,14 @@ public class SealedRelayMeshTests
                 context.Response.Headers["X-Linked-Etag"] = $"\"{fake.Sha}\"";
                 context.Response.Headers["X-Linked-Size"] = fake.Blob.Length.ToString();
                 return Results.Redirect($"{fake.Url}/cdn/{fake.Sha}?X-Amz-Signature=secret", permanent: false, preserveMethod: true);
+            });
+
+            // A renamed repository: Hugging Face answers the old name with a relative redirect on its own host, naming nothing.
+            fake.app.MapMethods("/org/old-name/resolve/main/model.bin", [HttpMethods.Get, HttpMethods.Head], (HttpContext context) =>
+            {
+                context.Response.StatusCode = StatusCodes.Status307TemporaryRedirect;
+                context.Response.Headers.Location = "/org/tiny/resolve/main/model.bin";
+                return Task.CompletedTask;
             });
 
             fake.app.MapMethods("/cdn/{sha}", [HttpMethods.Get, HttpMethods.Head], async (HttpContext context) =>

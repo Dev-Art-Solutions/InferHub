@@ -64,7 +64,7 @@ public static class NodeRelayEndpoints
     ];
 
     /// <summary>
-    /// 163 D1: what Hugging Face says about a file on the first hop of a resolve, and the CDN behind its redirect does not.
+    /// 163 D1: what Hugging Face says about a file on the hop that redirects to its CDN, and the CDN does not.
     /// `huggingface_hub` refuses a file without <c>X-Repo-Commit</c> — so before 3.124 every weight file a tool worker asked for
     /// through the relay failed, while the small files passed (they are not redirected).
     /// </summary>
@@ -159,7 +159,15 @@ public static class NodeRelayEndpoints
         {
             // 123 D1: the first hop is always the upstream's. It decides access (a gated repo, a node's token) and
             // names the content; only the body behind it can come from the hub's disk.
-            var first = await client.SendAsync(Request(method, target, forwarded, target), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            // 163 (v3.124.1): a renamed repository answers first with a relative redirect to its new name, on the same
+            // host and naming nothing; the hop that names the file is the last one on the upstream's own host.
+            var first = await UpstreamHopAsync(
+                client,
+                await client.SendAsync(Request(method, target, forwarded, target), HttpCompletionOption.ResponseHeadersRead, cancellationToken),
+                method,
+                target,
+                forwarded,
+                cancellationToken);
             digest = cache is null ? null : DigestOf(upstream, path, first);
             named = upstream == NodeRelay.HuggingFace ? Named(first) : [];
 
@@ -381,6 +389,40 @@ public static class NodeRelayEndpoints
 
         return request;
     }
+
+    /// <summary>
+    /// Follows the upstream's own redirects — a renamed Hugging Face repository answers a resolve with a <em>relative</em>
+    /// 307 to its new name — and stops at the first absolute one, which is the hand-off to a CDN: the hop before it is the
+    /// one that names the content. An absolute redirect to the upstream's own host is not followed here (FollowAsync
+    /// does); a rename has only ever been seen relative.
+    /// </summary>
+    internal static async Task<HttpResponseMessage> UpstreamHopAsync(
+        HttpClient client, HttpResponseMessage response, HttpMethod method, Uri origin, (string Name, string[] Values)[] headers, CancellationToken cancellationToken)
+    {
+        var at = response.RequestMessage?.RequestUri ?? origin;
+
+        for (var hop = 0; hop < 10 && (int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && Relative(response) is { } location; hop++)
+        {
+            var next = new Uri(at.GetLeftPart(UriPartial.Authority) + location);
+
+            response.Dispose();
+            response = await client.SendAsync(Request(method, next, headers, origin), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            at = next;
+        }
+
+        return response;
+    }
+
+    /// <summary>
+    /// A <c>Location</c> that is a path on the same host, read as written: on Linux .NET can parse <c>/a/b</c> as an
+    /// absolute <c>file://</c> URI, which would make a rename look like a hand-off.
+    /// </summary>
+    private static string? Relative(HttpResponseMessage response)
+        => response.Headers.TryGetValues("Location", out var values)
+           && values.FirstOrDefault() is { } raw
+           && raw.StartsWith('/') && !raw.StartsWith("//", StringComparison.Ordinal)
+            ? raw
+            : null;
 
     internal static async Task<HttpResponseMessage> FollowAsync(
         HttpClient client, HttpResponseMessage response, HttpMethod method, Uri origin, (string Name, string[] Values)[] headers, CancellationToken cancellationToken)

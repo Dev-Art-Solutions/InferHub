@@ -59,8 +59,8 @@ secret; no key gives a 404; `Supply:Only` sends `RepoNotFound` and the sentence;
 
 ## Not established
 
-- **The reranker and the picture models through the endpoint were not run live.** They use the same `huggingface_hub`
-  calls as Whisper, which was.
+- **The picture models through the endpoint were not run live.** They use the same `huggingface_hub` calls as Whisper,
+  which was. The reranker was, on the published image, and failed. That is v3.124.1, below.
 - **Native Windows workers** (Piper, Whisper run from a venv on Windows) answered nothing for 300 s on a first request,
   with or without `Node:Sealed`. This was not investigated: the images are Linux, and so is every check above.
 - In the full suite, `SoloTextJobTests.UnderPersistenceFileTheNextProcessReadsTheAnswerAndFailsWhatWasCut` failed once
@@ -70,4 +70,14 @@ secret; no key gives a 404; `Supply:Only` sends `RepoNotFound` and the sentence;
 
 ## Published image check
 
-(filled in after the release: pull `inferhub-node:3.124.0-tools` and run a sealed node through the relay)
+`inferhub-coordinator:3.124.0` and `inferhub-node:3.124.0-tools` (revision `f34ad53`) from GHCR, on one Docker network,
+with `Node:Sealed=true` and a volume on each:
+
+- The voice came through the relay. `/v1/audio/speech` answered, and `/v1/audio/transcriptions` turned the sentence back into
+  text with `whisper-tiny` fetched through the relay. Transcription works again in this image (the PyAV pin).
+- **A graceful stop** (`docker restart`) brought the endpoint back on a new port and key. `whisper-base`, not yet on disk,
+  was fetched through it and transcribed the sentence.
+- **A kill** (`docker kill`, `docker start`) did the same. Then **the reranker failed**:
+  `ms-marco-minilm-l6` is `cross-encoder/ms-marco-MiniLM-L-6-v2`, which Hugging Face has renamed. A renamed repository
+  answers with a relative redirect to its new name, naming nothing, so the relay returned no `X-Repo-Commit` and
+  transformers reported "no file named pytorch_model.bin". **Fixed in v3.124.1.**
