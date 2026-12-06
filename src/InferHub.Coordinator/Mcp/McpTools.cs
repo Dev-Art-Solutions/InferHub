@@ -6,6 +6,7 @@ using InferHub.Coordinator.Endpoints;
 using InferHub.Coordinator.Observability;
 using InferHub.Coordinator.Services;
 using InferHub.Shared.Contracts;
+using InferHub.Shared.Mcp;
 using InferHub.Shared.Ollama;
 using InferHub.Shared.Vector;
 using P = InferHub.Coordinator.Users.Permissions;
@@ -16,7 +17,8 @@ namespace InferHub.Coordinator.Mcp;
 /// The tools <c>/mcp</c> offers, each behind one permission (154 D4). They are thin on purpose: <c>chat</c> is
 /// <see cref="InferenceCore.DispatchAsync"/> with an Ollama body, exactly what <c>/api/chat</c> runs — admission, the
 /// organisation scope, the warm tier, failover, a provider's turn, the usage meter and the audit line all happen there, once
-/// (154 D6). A tool that reached a node by any other path would be a second dispatcher.
+/// (154 D6). A tool that reached a node by any other path would be a second dispatcher. The service tools (phase 165) are
+/// <see cref="McpServiceTools"/>, each run on the route that already serves it (<see cref="McpSubRequests"/>).
 /// </summary>
 public sealed class McpTools(ILogger<McpTools> logger)
 {
@@ -103,12 +105,29 @@ public sealed class McpTools(ILogger<McpTools> logger)
             });
         }
 
+        // Phase 165: the services, each a sub-request to the route that serves it (165 D1).
+        foreach (var tool in McpServiceTools.Services.Where(t => caller.Can(t.Permission)))
+        {
+            tools.Add(tool.Describe());
+        }
+
         return tools;
     }
 
     /// <summary>Null when no such tool exists <i>for this caller</i>: a tool a role does not hold is as absent as one never written.</summary>
     public async Task<JsonObject?> CallAsync(HttpContext context, McpCaller caller, string name, JsonObject arguments, CancellationToken cancellationToken)
     {
+        if (McpServiceTools.Services.FirstOrDefault(t => t.Name == name) is { } service)
+        {
+            if (!caller.Can(service.Permission))
+            {
+                return null;
+            }
+
+            var options = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<McpOptions>>().CurrentValue;
+            return await service.InvokeAsync(arguments, McpSubRequests.For(context), new McpToolSettings(options.MaxInlineBytes), cancellationToken);
+        }
+
         if (All.FirstOrDefault(t => t.Name == name) is not { } tool || !caller.Can(tool.Permission))
         {
             return null;

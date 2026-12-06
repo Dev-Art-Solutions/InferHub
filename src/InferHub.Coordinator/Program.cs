@@ -255,7 +255,7 @@ if (usersEnabled || mcpEnabled)
 
 if (mcpEnabled)
 {
-    builder.Services.AddSingleton<InferHub.Coordinator.Mcp.McpSessions>();
+    builder.Services.AddSingleton<InferHub.Shared.Mcp.McpSessions>();
     builder.Services.AddSingleton<InferHub.Coordinator.Mcp.McpTools>();
 }
 

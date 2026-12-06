@@ -47,6 +47,11 @@ public sealed class LocalApiOptions
     public int MaxWaitSeconds { get; set; } = 30;
 
     /// <summary>
+    /// Phase 165: <c>/mcp</c>, every service on this node as MCP tools, behind the same keys as <c>/api</c> and <c>/v1</c>.
+    /// </summary>
+    public LocalMcpOptions Mcp { get; set; } = new();
+
+    /// <summary>
     /// True when every configured listen address is loopback. This is what decides whether the node
     /// may serve without keys — see <c>LocalApiOptionsValidator</c>.
     /// </summary>
@@ -117,4 +122,19 @@ public sealed class LocalApiOptions
         parsed = uri;
         return true;
     }
+}
+
+/// <summary><c>LocalApi:Mcp</c> (phase 165).</summary>
+public sealed class LocalMcpOptions
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Browser origins allowed to call <c>/mcp</c> besides the node's own address (the spec's DNS-rebinding defence). A request
+    /// with no <c>Origin</c> — every desktop and server-side client — is not affected.
+    /// </summary>
+    public List<string> AllowedOrigins { get; set; } = [];
+
+    /// <summary>The largest video <c>get_video</c> returns inside its answer; a longer one is answered with its route.</summary>
+    public long MaxInlineBytes { get; set; } = InferHub.Shared.Mcp.McpToolSettings.DefaultMaxInlineBytes;
 }

@@ -7,6 +7,12 @@ if (ChatGptCommands.Handles(args))
     return await ChatGptCommands.RunAsync(args, Directory.GetCurrentDirectory(), null, Console.Out, Console.Error);
 }
 
+// Phase 165: `mcp-stdio` bridges a stdio MCP client (Claude Desktop) to a hub's or a node's /mcp, and exits with it.
+if (InferHub.Node.McpStdioCommand.Handles(args))
+{
+    return await InferHub.Node.McpStdioCommand.RunAsync(args, Console.In, Console.Out, Console.Error);
+}
+
 // Phase 128: `firewall [powershell|nftables] [--no-dns]` prints rules that match a sealed node, from this node's own config.
 if (InferHub.Node.Configuration.FirewallCommand.Handles(args))
 {

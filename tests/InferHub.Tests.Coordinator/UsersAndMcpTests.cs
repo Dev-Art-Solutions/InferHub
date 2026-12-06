@@ -6,8 +6,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using InferHub.Coordinator.Auth;
 using InferHub.Coordinator.Mcp;
+using InferHub.Shared.Mcp;
 using InferHub.Coordinator.Users;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -17,9 +19,18 @@ namespace InferHub.Tests;
 /// <summary>Phase 154: users with roles, the hub as an MCP server, and the OAuth sign-in a connector needs.</summary>
 public sealed class UsersAndMcpTests
 {
+    /// <summary>What a caller holding models + inference sees: 154's three and 165's services, in that order.</summary>
+    private static readonly string[] UserTools =
+    [
+        "list_models", "chat", "embed",
+        "generate_image", "speak", "transcribe", "create_video", "get_video",
+        "list_collections", "search_collection", "rerank", "run_tool"
+    ];
+
     private const string Answer = """{"model":"llama3","message":{"role":"assistant","content":"Paris."},"done":true,"prompt_eval_count":5,"eval_count":2}""";
     private const string AdminKey = "admin-key-154";
     private const string ClientKey = "client-key-154";
+    private const string ScopedKey = "scoped-key-165";
 
     private static UserDirectory Directory(UserOptions? options = null, ApiKeyOptions? auth = null)
         => new(
@@ -158,7 +169,7 @@ public sealed class UsersAndMcpTests
         Assert.Equal(HttpStatusCode.Accepted, (await Rpc(hub.Http, user, "notifications/initialized", null, session, notification: true)).StatusCode);
 
         var userTools = Names(await Body(await Rpc(hub.Http, user, "tools/list", new JsonObject(), session)));
-        Assert.Equal(["list_models", "chat", "embed"], userTools);
+        Assert.Equal(UserTools, userTools);
         var viewerTools = Names(await Body(await Rpc(hub.Http, viewer, "tools/list", new JsonObject())));
         Assert.Equal(["list_models"], viewerTools);
 
@@ -213,7 +224,7 @@ public sealed class UsersAndMcpTests
         await using var hub = await Hub();
 
         // An Auth:Clients key runs models; an admin key reads the fleet and never runs a model (the root CLAUDE.md table).
-        Assert.Equal(["list_models", "chat", "embed"], Names(await Body(await Rpc(hub.Http, ClientKey, "tools/list", new JsonObject()))));
+        Assert.Equal(UserTools, Names(await Body(await Rpc(hub.Http, ClientKey, "tools/list", new JsonObject()))));
         Assert.Equal(["list_models", "fleet_status"], Names(await Body(await Rpc(hub.Http, AdminKey, "tools/list", new JsonObject()))));
 
         var fleet = await Body(await Call(hub.Http, AdminKey, "fleet_status", new JsonObject()));
@@ -283,7 +294,7 @@ public sealed class UsersAndMcpTests
         var access = tokens!["access_token"]!.GetValue<string>();
         var refresh = tokens["refresh_token"]!.GetValue<string>();
 
-        Assert.Equal(["list_models", "chat", "embed"], Names(await Body(await Rpc(hub.Http, access, "tools/list", new JsonObject()))));
+        Assert.Equal(UserTools, Names(await Body(await Rpc(hub.Http, access, "tools/list", new JsonObject()))));
         // An MCP token is for /mcp only.
         Assert.Equal(HttpStatusCode.Unauthorized, (await Chat(hub.Http, access)).StatusCode);
 
@@ -295,6 +306,48 @@ public sealed class UsersAndMcpTests
         hub.Users.Update("uma", new UserChange(Disabled: true));
         Assert.Equal(HttpStatusCode.Unauthorized, (await Rpc(hub.Http, rotated["access_token"]!.GetValue<string>(), "tools/list", new JsonObject())).StatusCode);
     }
+
+    [Fact]
+    public async Task AServiceToolRunsOnItsRouteAsTheCallerAndMeetsTheRoutesOwnScope()
+    {
+        await using var hub = await Hub();
+
+        // The sub-request carries the /mcp caller: the route saw client "ci".
+        var speech = await Body(await Call(hub.Http, ClientKey, "speak", new JsonObject { ["model"] = "piper", ["input"] = "hi" }));
+        Assert.True(speech["result"] is not null, speech.ToJsonString());
+        Assert.True(speech["result"]!["isError"] is null, speech.ToJsonString());
+        var audio = speech["result"]!["content"]!.AsArray().Single(b => (string?)b!["type"] == "audio")!;
+        Assert.Equal("audio/wav", (string?)audio["mimeType"]);
+        Assert.Equal("voice-of:ci", Encoding.UTF8.GetString(Convert.FromBase64String((string)audio["data"]!)));
+        Assert.Null(speech["result"]!["structuredContent"]!["data"]);
+
+        // The endpoint's own filter runs: a client scoped to "mine" gets the route's 404 for "theirs", as a tool error.
+        var mine = await Body(await Call(hub.Http, ScopedKey, "search_collection", new JsonObject { ["collection"] = "mine", ["query"] = "cats" }));
+        Assert.Null(mine["result"]!["isError"]);
+        Assert.Contains("about cats", (string)mine["result"]!["content"]![0]!["text"]!);
+        var theirs = await Body(await Call(hub.Http, ScopedKey, "search_collection", new JsonObject { ["collection"] = "theirs", ["query"] = "cats" }));
+        Assert.True(theirs["result"]?["isError"] is not null, theirs.ToJsonString());
+        Assert.StartsWith("404:", (string)theirs["result"]!["content"]![0]!["text"]!);
+
+        // A route's refusal reaches the model as the sentence it wrote.
+        var image = await Body(await Call(hub.Http, ClientKey, "generate_image", new JsonObject { ["model"] = "sdxl", ["prompt"] = "a cat" }));
+        Assert.Equal("503: no node currently provides 'image' for model 'sdxl'", (string)image["result"]!["content"]![0]!["text"]!);
+
+        // A route this hub does not map is a tool error naming it, never a crash.
+        var rerank = await Body(await Call(hub.Http, ClientKey, "rerank", new JsonObject { ["model"] = "m", ["query"] = "q", ["documents"] = new JsonArray("a") }));
+        Assert.Contains("POST /v1/rerank is not served by this coordinator", (string)rerank["result"]!["content"]![0]!["text"]!);
+    }
+
+    [Fact]
+    public async Task AnAdminKeyStillRunsNoServiceTool()
+    {
+        await using var hub = await Hub();
+
+        var speech = await Body(await Call(hub.Http, AdminKey, "speak", new JsonObject { ["model"] = "piper", ["input"] = "hi" }));
+        Assert.Equal(-32602, (int)speech["error"]!["code"]!);
+    }
+
+    private sealed record SearchBody(string? Query);
 
     // ---- the rig ------------------------------------------------------------------------------------------------------------
 
@@ -316,7 +369,11 @@ public sealed class UsersAndMcpTests
                 {
                     options.RequireAuthForLoopback = true;
                     options.AdminApiKeys = [AdminKey];
-                    options.Clients = [new ClientConfig { Id = "ci", Key = ClientKey }];
+                    options.Clients =
+                    [
+                        new ClientConfig { Id = "ci", Key = ClientKey },
+                        new ClientConfig { Id = "scoped", Key = ScopedKey, Collections = ["mine"] }
+                    ];
                 });
                 builder.Services.Configure<InferHub.Coordinator.Observability.MetricsOptions>(_ => { });
                 builder.Services.AddSingleton<IClientRegistry, ClientRegistry>();
@@ -335,6 +392,16 @@ public sealed class UsersAndMcpTests
                 app.MapMcpEndpoints();
                 app.MapOAuthEndpoints();
                 app.MapGet("/api/admin/probe", () => "read");
+
+                // Phase 165: stand-ins for the routes the service tools run on. Each answers with who called it, so a test
+                // sees that the sub-request carried the /mcp caller's identity — and the search keeps the real scope filter.
+                app.MapPost("/v1/audio/speech", (HttpContext context) =>
+                    Results.Bytes(Encoding.UTF8.GetBytes("voice-of:" + BearerApiKeyMiddleware.ClientOf(context).Id), "audio/wav"));
+                app.MapPost("/api/collections/{collection}/search", (string collection, SearchBody body) =>
+                        Results.Json(new { collection, mode = "vector", hits = new[] { new { id = "c1", score = 0.9, text = "about " + body.Query } } }))
+                    .RequireCollectionScope();
+                app.MapPost("/v1/images/generations", () =>
+                    Results.Json(new { error = new { message = "no node currently provides 'image' for model 'sdxl'" } }, statusCode: 503));
                 app.MapPost("/api/admin/probe", () => "written");
             });
         return new Rig(host);

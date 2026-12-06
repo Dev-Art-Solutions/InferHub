@@ -331,6 +331,11 @@ internal sealed class ImageMesh : IAsyncDisposable
         builder.Services.AddSingleton<InferHub.Coordinator.Cluster.IClusterMembership,
             InferHub.Coordinator.Cluster.SingleCoordinatorMembership>();
 
+        // Phase 165: /mcp beside the routes, so a test can compare a tool with the route it runs on.
+        builder.Services.Configure<InferHub.Coordinator.Mcp.McpOptions>(options => options.Enabled = true);
+        builder.Services.AddSingleton<InferHub.Shared.Mcp.McpSessions>();
+        builder.Services.AddSingleton<InferHub.Coordinator.Mcp.McpTools>();
+
         app = builder.Build();
         Jobs = app.Services.GetRequiredService<ImageJobRegistry>();
 
@@ -347,6 +352,7 @@ internal sealed class ImageMesh : IAsyncDisposable
         app.MapImageEndpoints();
         app.MapImageJobEndpoints();
         app.MapVideoEndpoints();
+        InferHub.Coordinator.Mcp.McpEndpoints.MapMcpEndpoints(app);
         app.MapHub<NodeHub>("/hubs/node");
 
         await app.StartAsync();

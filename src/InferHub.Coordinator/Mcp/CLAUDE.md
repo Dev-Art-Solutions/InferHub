@@ -13,9 +13,13 @@ MCP server that an assistant (Claude Code, claude.ai, ChatGPT, the Claude and Op
 | `Users/UserDirectory.cs` | the users, their hashed keys, `users.json`; `Resolve(token)`, `Authenticate(user, key)` |
 | `Users/UserEndpoints.cs` | `/api/admin/users[/{id}[/keys[/{keyId}]\|/sessions]]`, `/api/admin/roles` |
 | `Auth/AdminApiKeyMiddleware.cs`, `Auth/BearerApiKeyMiddleware.cs` | where a user key is read and its role enforced (`WhyRefused`, `IsDiscovery`) |
-| `Mcp/McpEndpoints.cs` | `/mcp` — the transport, sessions (`McpSessions`), Origin check, the 401 that points at sign-in |
+| `Shared/Mcp/McpProtocol.cs` | the JSON-RPC methods both hosts serve (`IMcpHost`), `McpJson`, `McpSessions` (165 D2) |
+| `Shared/Mcp/McpServiceTools.cs` | the service tools — pictures, speech, transcripts, video, retrieval, rerank, any tool — over their routes (165 D1, D4) |
+| `Shared/Mcp/McpStdioBridge.cs`, `Node/McpStdioCommand.cs` | `mcp-stdio`: stdio to a `/mcp` URL, for a client that only starts a command (165 D5) |
+| `Mcp/McpSubRequests.cs`, `Node/LocalApi/LocalMcpEndpoints.cs` | each host's sub-request invoker, and a solo node's `/mcp` (165 D1, D3) |
+| `Mcp/McpEndpoints.cs` | `/mcp` — the transport, the Origin check, the 401 that points at sign-in; the envelope is `McpProtocol` |
 | `Mcp/McpCaller.cs` | which credential is calling `/mcp` and with which permissions |
-| `Mcp/McpTools.cs` | `list_models`, `chat`, `embed`, `fleet_status` |
+| `Mcp/McpTools.cs` | `list_models`, `chat`, `embed`, `fleet_status`, then the shared service tools |
 | `Mcp/OAuthStore.cs`, `Mcp/OAuthEndpoints.cs` | the authorization server: metadata, registration, the sign-in page, tokens, revocation |
 | `wwwroot/users.html` + `users.js` | the page for all of it, with the four connection snippets |
 
@@ -96,3 +100,52 @@ the usage meter and the audit line's model happen there, once. `embed` takes the
 malformed call is a JSON-RPC error. **Rejected: an in-process HTTP call to `/v1/chat/completions`** — a second pass through auth with
 a credential the tool does not hold (an OAuth token is refused there, D4). `/mcp` is on the audit trail (path only — never a form's
 key or a query's state), and a standby refuses it with the other work paths (32).
+
+### Phase 165 (every service as an MCP tool, on the hub and on a solo node)
+
+User-requested: the coordinator and the node, run locally, offer MCP that OpenAI and Claude attach to — pictures, video, audio,
+general work, retrieval for RAG, anything else they serve.
+
+**D1, load-bearing — a service tool is a sub-request to the route that already serves it.** The invoker (`McpSubRequests.For` on
+the hub, `LocalMcpEndpoints.SubRequestAsync` on a node) finds the `RouteEndpoint` by pattern and method in `EndpointDataSource` and
+runs its `RequestDelegate` on a fresh `DefaultHttpContext` carrying the outer request's services, `Items` (the resolved client and
+the audit's who), caller address, cancellation, scheme/host and the route values; the response body is a `MemoryStream`. Middleware
+is skipped — it already ran for `/mcp` — and the route's own endpoint filters still run, so a collection scope
+(`RequireCollectionScope`) or a dispatch deadline holds through MCP exactly as over HTTP. A picture through MCP is the picture
+`/v1/images/generations` draws: metered, limited, routed and refused the same way, and the tests compare the two answers byte for
+byte. A route this host does not map is a tool error naming it. **Rejected: an in-process HTTP call** (154 D6's reason: a second
+auth pass with a credential the tool does not hold). **Rejected: re-implementing each service in the tool** — eleven copies of
+decisions the routes already make. Set `IHttpRequestBodyDetectionFeature` or a minimal API never binds the body.
+
+**D2 — the protocol and the tools live in `InferHub.Shared/Mcp`, pure JSON (rule 2).** `McpProtocol` answers
+initialize/ping/tools/list/tools/call over an `IMcpHost` each host adapts; a tool gets an `McpSend` delegate and never sees HTTP.
+The hub keeps its own `list_models`, `chat`, `embed` and `fleet_status` (154 D6 — they reach the fleet, not a route); a solo node
+uses `RouteModels` over `/api/tags`, `/api/chat`, `/api/embed`. A route's refusal — `{"error":{"message"}}` or `{"error":"…"}` —
+becomes `isError` with `status: message (try again in N s)`; a body that is not JSON is a tool error, never a JSON-RPC one.
+
+**D3 — a solo node serves `/mcp` behind `LocalApiAuthMiddleware`, on by default with the local API.** `/mcp` joins the guarded
+paths, so a LAN node needs the same key every other route does; an `Origin` that is not the node's own or in
+`LocalApi:Mcp:AllowedOrigins` is a `403`. No OAuth on a node: claude.ai and ChatGPT reach a remote server only through OAuth and a
+public URL, which is the hub's job (154 D5); a node is for clients on the machine or the LAN with a key. `LocalApi:Mcp:Enabled=false`
+maps nothing. Permissions are the hub's: service tools need `inference`, so an admin key still runs none (154 D4).
+*Pitfall, found by the tests:* `MapPost(path, (HttpContext c) => Task<IResult>)` binds the `RequestDelegate` overload and throws
+the result away — an empty 200. Cast to `Func<HttpContext, Task<IResult>>`.
+
+**D4 — results are MCP content, and the bytes ride inline up to a limit.** A picture is an `image` block, speech an `audio` block,
+a finished video an embedded `resource` blob up to `Mcp:MaxInlineBytes` / `LocalApi:Mcp:MaxInlineBytes` (16 MiB), and past it the
+answer names the route to fetch it from. `structuredContent` carries metadata only (counts, sizes, ids, hits), never the bytes
+twice. Video is two tools (`create_video`, `get_video`) because a render outlives any tool call; `transcribe` takes base64 and builds
+the form the route reads, with only the file name's last segment passed on (42 D5).
+
+**D5 — `mcp-stdio` is a verb of both node executables, for a client that can only start a command.** It POSTs each stdin line to
+`--url` (default `http://127.0.0.1:5081/mcp`) with the key from `INFERHUB_API_KEY` (`--key-env` renames it — never an argument, which
+a process list shows), writes each answer as a line, forwards `initialize` alone and first, handles the rest concurrently with
+serialised writes, re-initializes once on a `404` and retries, answers an unreachable server with an error carrying the request's
+id, reads an SSE answer as its data lines, and sends `DELETE` at the end. Pointed at a hub it is Claude Desktop's way in without a
+public URL.
+
+**Verified live (v3.126.0), not only by the suite:** a hub with a meshed node (Piper, Whisper, Ollama) and a solo node with a corpus,
+from source; `speak` → `transcribe` round trip and `chat` on both; `search_collection` after an ingest on the node; Claude Code
+attached to the hub over HTTP and to the node through `mcp-stdio`, each calling the tools. **Not established:** the OpenAI Responses
+API's `mcp` tool and ChatGPT live (both need a public URL), a cluster peer's services, ingestion as a tool (not offered — a document
+upload is a decision a person makes), and a node-owned corpus is listed by name only.

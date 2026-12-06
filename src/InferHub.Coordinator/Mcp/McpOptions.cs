@@ -23,6 +23,12 @@ public sealed class McpOptions
     /// </summary>
     public List<string> AllowedOrigins { get; set; } = [];
 
+    /// <summary>
+    /// Phase 165: the largest video <c>get_video</c> returns inside its answer; a longer one is answered with the route to
+    /// fetch it from. Pictures and speech are always inline — their routes already bound them.
+    /// </summary>
+    public long MaxInlineBytes { get; set; } = InferHub.Shared.Mcp.McpToolSettings.DefaultMaxInlineBytes;
+
     public McpOAuthOptions OAuth { get; set; } = new();
 }
 

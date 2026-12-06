@@ -116,9 +116,11 @@ public sealed class LocalApiAuthMiddleware(
     }
 
     // Phase 112: the control API has its own token (112 D1) and its own filter; these keys never open it.
+    // Phase 165: /mcp is the same services, so the same keys (165 D3).
     private static bool IsGuardedPath(PathString path)
         => !path.StartsWithSegments(LocalControlEndpoints.Prefix)
-           && (path.StartsWithSegments(OllamaPathPrefix) || path.StartsWithSegments(OpenAiPathPrefix));
+           && (path.StartsWithSegments(OllamaPathPrefix) || path.StartsWithSegments(OpenAiPathPrefix)
+               || path.StartsWithSegments(LocalMcpEndpoints.Path));
 
     private static string? ExtractBearerToken(string? authorizationHeader)
     {

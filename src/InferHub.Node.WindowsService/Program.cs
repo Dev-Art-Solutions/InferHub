@@ -3,6 +3,12 @@ using InferHub.Node.Configuration;
 using InferHub.Node.Update;
 using InferHub.Node.WindowsService;
 
+// Phase 165: `mcp-stdio` bridges a stdio MCP client (Claude Desktop) to a hub's or a node's /mcp, and exits with it.
+if (InferHub.Node.McpStdioCommand.Handles(args))
+{
+    return await InferHub.Node.McpStdioCommand.RunAsync(args, Console.In, Console.Out, Console.Error);
+}
+
 // Phase 101: `configure` (the setup writing its answers) and `update` (an operator updating by hand) run and
 // exit before any host exists — neither must start a second node beside the service.
 if (ServiceCommands.Handles(args))

@@ -119,6 +119,12 @@ public static class LocalApiEndpoints
         app.MapLocalEngineLimitsAdminEndpoints();
         app.MapLocalChatGptAdminEndpoints();
 
+        // Phase 165: every route above, as MCP tools (165 D1, D3). Mapped last so a reader sees what it wraps.
+        if (options.Mcp.Enabled)
+        {
+            app.MapLocalMcpEndpoints();
+        }
+
         var retrieval = app.Services.GetRequiredService<IOptions<LocalRetrievalOptions>>().Value;
 
         if (retrieval.Enabled)

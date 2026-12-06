@@ -23,6 +23,21 @@ public static class SearchEndpoints
     public static IEndpointRouteBuilder MapSearchEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost("/api/collections/{collection}/search", SearchAsync).RequireCollectionScope();
+
+        // Phase 165: what a client may search, in the shape a solo node's GET /api/collections has had since 38 — the
+        // collections the caller's scope reaches (31), and the names a node owns (44), which the hub searches one hop away.
+        app.MapGet("/api/collections", async (HttpContext http, IVectorStore store, CollectionOwnership ownership, CancellationToken cancellationToken) =>
+        {
+            var client = BearerApiKeyMiddleware.ClientOf(http);
+            var collections = (await store.ListCollectionsAsync(cancellationToken))
+                .Where(c => CollectionAccessPolicy.CanAccess(client, c.Name))
+                .ToArray();
+            var nodeOwned = ownership.NodeOwned().Keys
+                .Where(name => CollectionAccessPolicy.CanAccess(client, name) && collections.All(c => c.Name != name))
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            return Results.Json(new { collections, nodeOwned }, JsonOptions);
+        });
         return app;
     }
 

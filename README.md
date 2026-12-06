@@ -6778,6 +6778,14 @@ to a caller whose role holds its permission:
 | `chat` | `inference` | a conversation (`messages` or `prompt`, `system`, `temperature`, `max_tokens`) through the same dispatch as `/api/chat`: limits, organisation, failover, providers, usage, audit |
 | `embed` | `inference` | vectors from an embedding model |
 | `fleet_status` | `admin.read` | the nodes: health, models, work in flight, cordons, owners' pauses |
+| `generate_image` | `inference` | a picture (v3.126+), returned as an MCP image block — the same picture `/v1/images/generations` draws |
+| `speak`, `transcribe` | `inference` | speech as an audio block; a recording (base64) to text — `/v1/audio/speech` and `/v1/audio/transcriptions` |
+| `create_video`, `get_video` | `inference` | start a clip and follow it; a finished one up to `Mcp:MaxInlineBytes` (16 MiB) comes back inline, a larger one as its route |
+| `list_collections`, `search_collection`, `rerank` | `inference` | retrieval for RAG: the corpora the caller's scope reaches, ranked chunks (vector, keyword or hybrid), a reranker |
+| `run_tool` | `inference` | any other tool a node runs, by capability (`/api/tools/{capability}`) |
+
+The service tools (v3.126+) run **on the route that serves each over HTTP**, with the caller's own limits, collection scope,
+organisation and audit line, so a refusal through MCP is the route's refusal, as a tool error the model can read.
 
 Attach it:
 
@@ -6804,6 +6812,27 @@ sign-in page, and the person pastes **their own** `ihu_…` key. Discovery at `/
 `/.well-known/oauth-authorization-server`, registration at `/oauth/register`, PKCE S256 only, refresh tokens rotated. The hub must
 be reachable from the internet over https, and `Mcp:PublicUrl` set to that address — behind a TLS proxy the request says `http`, and
 both vendors refuse an issuer that does. An OAuth token is good for `/mcp` only.
+
+### A node as an MCP server, and Claude Desktop (v3.126+)
+
+A solo node (`LocalApi:Enabled=true`) serves `/mcp` too, with its own services as the tools — `list_models`, `chat`, `embed` and every
+service tool above — behind the same `LocalApi:ApiKeys` as its other routes (`LocalApi:Mcp:Enabled`, on by default). It has no OAuth
+sign-in: it is for an assistant on the same machine or the LAN with a key; for claude.ai and ChatGPT, use a hub.
+
+```bash
+claude mcp add --transport http inferhub-node http://127.0.0.1:5081/mcp --header "Authorization: Bearer <key>"
+```
+
+For a client that can only start a command, both node executables have an `mcp-stdio` verb that bridges stdio to any `/mcp` URL — a
+node's or a hub's. The key comes from `INFERHUB_API_KEY` (`--key-env` names another variable), never from an argument:
+
+```jsonc
+// claude_desktop_config.json
+{ "mcpServers": { "inferhub": {
+    "command": "C:\Program Files\InferHub Node\InferHub.Node.Service.exe",
+    "args": ["mcp-stdio", "--url", "http://127.0.0.1:5081/mcp"],
+    "env": { "INFERHUB_API_KEY": "<key>" } } } }
+```
 
 Any key the hub already accepts works on `/mcp` too: an `Auth:Clients` key lists and runs models; an admin key sees
 `list_models` and `fleet_status` and never runs a model. A browser page on another origin is refused unless listed in
