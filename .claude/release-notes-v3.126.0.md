@@ -75,3 +75,16 @@ Tests:
   that only another member of a cluster serves.
 - **Ingestion is not a tool.** Adding a document to a corpus stays an HTTP upload.
 - **Node-owned corpora are listed by name only**, without record counts.
+
+## Published image check
+
+The coordinator's and the node's `/app` were taken from GHCR's `inferhub-coordinator:3.126.0` and `inferhub-node:3.126.0`
+through the registry API (revision `6502493` on both) and run natively on this Windows box. The setup was the same as the
+live check: a coordinator, a meshed node with Piper, Whisper and Ollama, and a solo node with a corpus.
+
+- On both hosts, `speak` returned a WAV of about 130 KB, `transcribe` turned it back into Bulgarian text, and `list_models`
+  named both models.
+- On the solo node, a document was ingested. The published node's own `mcp-stdio` then answered `initialize` with
+  `inferhub-node 3.126.0` and `search_collection` with the right chunk.
+
+The images themselves were not run in Docker.
