@@ -30,10 +30,11 @@ public static class LocalMcpEndpoints
     public static IEndpointRouteBuilder MapLocalMcpEndpoints(this IEndpointRouteBuilder app)
     {
         var sessions = new McpSessions();
+        var calls = new McpCalls();
 
         // A Func, not a lambda: `(HttpContext c) => Task<IResult>` binds to the RequestDelegate overload, which
         // throws the IResult away and answers an empty 200 — found by McpServicesTests.
-        app.MapPost(Path, (Func<HttpContext, Task<IResult>>)(context => HandlePostAsync(context, sessions))).DisableAntiforgery();
+        app.MapPost(Path, (Func<HttpContext, Task<IResult>>)(context => HandlePostAsync(context, sessions, calls))).DisableAntiforgery();
         app.MapGet(Path, (HttpContext context) =>
         {
             context.Response.Headers.Allow = "POST, DELETE";
@@ -69,7 +70,7 @@ public static class LocalMcpEndpoints
             : "local";
     }
 
-    private static async Task<IResult> HandlePostAsync(HttpContext context, McpSessions sessions)
+    private static async Task<IResult> HandlePostAsync(HttpContext context, McpSessions sessions, McpCalls calls)
     {
         if (Refused(context) is { } refused)
         {
@@ -104,7 +105,35 @@ public static class LocalMcpEndpoints
             return Text(McpProtocol.Error(null, -32700, "parse error: " + ex.Message), 400);
         }
 
-        var answer = await McpProtocol.HandleAsync(message, new Host(context, sessions, who), context.RequestAborted);
+        var host = new Host(context, sessions, who);
+        var seconds = context.RequestServices.GetRequiredService<IOptions<LocalApiOptions>>().Value.Mcp.ProgressSeconds;
+        var exchange = new McpExchange(who, calls, Heartbeat: TimeSpan.FromSeconds(Math.Max(0, seconds)));
+
+        // 166 D1, as on the hub: a call that asks for progress is answered as a stream; anything else is one JSON body.
+        if (McpProtocol.ProgressTokenOf(message) is not null
+            && context.Request.Headers.Accept.Any(value => value is not null && value.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase)))
+        {
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = "text/event-stream";
+            context.Response.Headers.CacheControl = "no-cache, no-store";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+            await context.Response.Body.FlushAsync(context.RequestAborted);
+
+            async Task WriteAsync(JsonNode node)
+            {
+                await context.Response.WriteAsync("event: message\ndata: " + node.ToJsonString() + "\n\n", context.RequestAborted);
+                await context.Response.Body.FlushAsync(context.RequestAborted);
+            }
+
+            if (await McpProtocol.HandleAsync(message, host, context.RequestAborted, exchange with { Notify = WriteAsync }) is { } last)
+            {
+                await WriteAsync(last);
+            }
+
+            return Results.Empty;
+        }
+
+        var answer = await McpProtocol.HandleAsync(message, host, context.RequestAborted, exchange);
         return answer is null ? Results.Accepted() : Text(answer, 200);
     }
 
@@ -123,7 +152,7 @@ public static class LocalMcpEndpoints
 
         public JsonArray ListTools() => new(Tools.Select(t => (JsonNode)t.Describe()).ToArray());
 
-        public async Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, CancellationToken cancellationToken)
+        public async Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, McpProgress? progress, CancellationToken cancellationToken)
         {
             if (Tools.FirstOrDefault(t => t.Name == name) is not { } tool)
             {
@@ -131,7 +160,7 @@ public static class LocalMcpEndpoints
             }
 
             var options = context.RequestServices.GetRequiredService<IOptions<LocalApiOptions>>().Value.Mcp;
-            return await tool.InvokeAsync(arguments, (request, ct) => SubRequestAsync(context, request, ct), new McpToolSettings(options.MaxInlineBytes), cancellationToken);
+            return await tool.InvokeAsync(arguments, (request, ct) => SubRequestAsync(context, request, ct), new McpToolSettings(options.MaxInlineBytes, progress), cancellationToken);
         }
 
         public string StartSession(string protocolVersion)

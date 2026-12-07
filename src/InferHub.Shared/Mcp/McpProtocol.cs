@@ -18,12 +18,25 @@ public interface IMcpHost
 
     JsonArray ListTools();
 
-    /// <summary>Null when no such tool exists <i>for this caller</i> (154 D4).</summary>
-    Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, CancellationToken cancellationToken);
+    /// <summary>
+    /// Null when no such tool exists <i>for this caller</i> (154 D4). <paramref name="progress"/> is set when the client asked
+    /// to be told how far the call is (166 D2); a tool with nothing to measure ignores it.
+    /// </summary>
+    Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, McpProgress? progress, CancellationToken cancellationToken);
 
     /// <summary>Opens a session for the agreed version; returns its id, which the host hands to its transport.</summary>
     string StartSession(string protocolVersion);
 }
+
+/// <summary>How far a tool call is: a number that only grows, the total when the tool knows one, and a few words.</summary>
+public delegate Task McpProgress(double progress, double? total, string? message);
+
+/// <summary>
+/// What one transport exchange adds to a message (phase 166): who is calling, the calls in flight a cancel may name
+/// (<see cref="McpCalls"/>), and a way to send the client a notification before the answer. A host that leaves
+/// <paramref name="Notify"/> null answers with one body, as 154 D1 always did.
+/// </summary>
+public sealed record McpExchange(string Who = "", McpCalls? Calls = null, Func<JsonObject, Task>? Notify = null, TimeSpan? Heartbeat = null);
 
 /// <summary>
 /// The Model Context Protocol's JSON-RPC methods, transport-free (phase 154, moved here in phase 165 so a solo node serves the
@@ -36,14 +49,15 @@ public static class McpProtocol
     public static readonly IReadOnlyList<string> ProtocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
     /// <summary>The answer to a message or a batch; null when nothing needs one (the transport says 202).</summary>
-    public static async Task<JsonNode?> HandleAsync(JsonNode? message, IMcpHost host, CancellationToken cancellationToken)
+    public static async Task<JsonNode?> HandleAsync(JsonNode? message, IMcpHost host, CancellationToken cancellationToken, McpExchange? exchange = null)
     {
+        exchange ??= new McpExchange();
         if (message is JsonArray batch)
         {
             var answers = new JsonArray();
             foreach (var item in batch)
             {
-                if (await HandleOneAsync(item, host, cancellationToken) is { } answer)
+                if (await HandleOneAsync(item, host, cancellationToken, exchange with { Notify = null }) is { } answer)
                 {
                     answers.Add(answer);
                 }
@@ -52,12 +66,20 @@ public static class McpProtocol
             return answers.Count == 0 ? null : answers;
         }
 
-        return await HandleOneAsync(message, host, cancellationToken);
+        return await HandleOneAsync(message, host, cancellationToken, exchange);
     }
 
+    /// <summary>The token a <c>tools/call</c> asks for progress with (a string or a number), or null: the transport reads it to choose a stream (166 D1).</summary>
+    public static JsonNode? ProgressTokenOf(JsonNode? message)
+        => message is JsonObject single && McpJson.Str(single["method"]) == "tools/call" && single["id"] is not null
+           && McpJson.Get(McpJson.Get(single["params"], "_meta"), "progressToken") is JsonValue token
+            ? token
+            : null;
+
     /// <summary>One JSON-RPC message. Null for a notification or a client's response.</summary>
-    public static async Task<JsonNode?> HandleOneAsync(JsonNode? node, IMcpHost host, CancellationToken cancellationToken)
+    public static async Task<JsonNode?> HandleOneAsync(JsonNode? node, IMcpHost host, CancellationToken cancellationToken, McpExchange? exchange = null)
     {
+        exchange ??= new McpExchange();
         if (node is not JsonObject message || McpJson.Str(message["jsonrpc"]) != "2.0")
         {
             return Error(null, -32600, "not a JSON-RPC 2.0 message");
@@ -68,6 +90,12 @@ public static class McpProtocol
 
         if (method is null || id is null)
         {
+            // The one notification that does something: the client gave up on a call, so the call stops (166 D3).
+            if (method == "notifications/cancelled" && McpJson.Get(message["params"], "requestId") is { } cancelled)
+            {
+                exchange.Calls?.Cancel(exchange.Who, cancelled);
+            }
+
             return null; // a response to something never sent, or a notification
         }
 
@@ -106,8 +134,7 @@ public static class McpProtocol
                         return Error(id, -32602, "params.name is required");
                     }
 
-                    var result = await host.CallToolAsync(name, parameters?["arguments"] as JsonObject ?? new JsonObject(), cancellationToken);
-                    return result is null ? Error(id, -32602, $"unknown tool '{name}'") : Result(id, result);
+                    return await CallToolAsync(host, exchange, id, name, parameters, cancellationToken);
                 }
 
                 default:
@@ -119,6 +146,106 @@ public static class McpProtocol
             return Error(id, -32602, "invalid params: " + ex.Message);
         }
     }
+
+    /// <summary>
+    /// One tool call: registered so a cancel can find it, told to report progress when the client asked and the transport
+    /// can carry it, and given the protocol's own heartbeat until the tool reports something itself (166 D2).
+    /// </summary>
+    private static async Task<JsonNode> CallToolAsync(IMcpHost host, McpExchange exchange, JsonNode id, string name, JsonObject? parameters, CancellationToken cancellationToken)
+    {
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var registration = exchange.Calls?.Register(exchange.Who, id, call);
+
+        var token = McpJson.Get(parameters?["_meta"], "progressToken") as JsonValue;
+        var notify = exchange.Notify;
+        McpProgress? progress = null;
+        var gate = new SemaphoreSlim(1, 1);
+        var last = double.NegativeInfinity;
+        var reported = false;
+
+        async Task SendAsync(double value, double? total, string? message, bool fromTool)
+        {
+            await gate.WaitAsync(CancellationToken.None);
+            try
+            {
+                // The heartbeat stops for good at the tool's first word; a value that does not grow is not sent (the spec's MUST).
+                if ((!fromTool && reported) || value <= last)
+                {
+                    return;
+                }
+
+                reported |= fromTool;
+                last = value;
+                var body = new JsonObject { ["progressToken"] = token!.DeepClone(), ["progress"] = value };
+                if (total is { } known)
+                {
+                    body["total"] = known;
+                }
+
+                if (!string.IsNullOrEmpty(message))
+                {
+                    body["message"] = message;
+                }
+
+                await notify!(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/progress", ["params"] = body });
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                // The client left mid-call. The call's own token tells the tool; a progress line is not what fails it.
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        Task? heartbeat = null;
+        using var beating = new CancellationTokenSource();
+        if (token is not null && notify is not null)
+        {
+            progress = (value, total, message) => SendAsync(value, total, message, fromTool: true);
+            if (exchange.Heartbeat is { } every && every > TimeSpan.Zero)
+            {
+                heartbeat = Task.Run(async () =>
+                {
+                    var started = DateTime.UtcNow;
+                    try
+                    {
+                        while (true)
+                        {
+                            await Task.Delay(every, beating.Token);
+                            var seconds = Math.Max(1, Math.Round((DateTime.UtcNow - started).TotalSeconds));
+                            await SendAsync(seconds, null, $"{name}: working, {seconds:0} s", fromTool: false);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                });
+            }
+        }
+
+        try
+        {
+            var result = await host.CallToolAsync(name, parameters?["arguments"] as JsonObject ?? new JsonObject(), progress, call.Token);
+            return result is null ? Error(id, -32602, $"unknown tool '{name}'") : Result(id, result);
+        }
+        catch (OperationCanceledException) when (call.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return Error(id, RequestCancelled, $"{name} was cancelled by the client");
+        }
+        finally
+        {
+            beating.Cancel();
+            if (heartbeat is not null)
+            {
+                await heartbeat;
+            }
+        }
+    }
+
+    /// <summary>What a call the client cancelled is answered with; the spec lets the client ignore it.</summary>
+    public const int RequestCancelled = -32800;
 
     public static JsonObject Result(JsonNode? id, JsonObject result)
         => new() { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
@@ -229,4 +356,48 @@ public sealed class McpSessions(TimeProvider? time = null)
 
     public bool End(string sessionId, string who)
         => sessionId.Length > 0 && sessions.TryGetValue(sessionId, out var session) && session.Who == who && sessions.TryRemove(sessionId, out _);
+}
+
+/// <summary>
+/// The tool calls in flight, so a <c>notifications/cancelled</c> can stop the one it names (166 D3). Keyed by who is
+/// calling and the request id: an id is not a credential, and another caller naming it finds nothing.
+/// </summary>
+public sealed class McpCalls
+{
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> calls = new(StringComparer.Ordinal);
+
+    public int Count => calls.Count;
+
+    public IDisposable Register(string who, JsonNode id, CancellationTokenSource call)
+    {
+        var key = Key(who, id);
+        calls[key] = call;
+        return new Registration(calls, key, call);
+    }
+
+    public bool Cancel(string who, JsonNode id)
+    {
+        if (!calls.TryGetValue(Key(who, id), out var call))
+        {
+            return false;
+        }
+
+        try
+        {
+            call.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            return false; // it finished as the cancel arrived
+        }
+
+        return true;
+    }
+
+    private static string Key(string who, JsonNode id) => who + "\n" + id.ToJsonString();
+
+    private sealed class Registration(ConcurrentDictionary<string, CancellationTokenSource> calls, string key, CancellationTokenSource call) : IDisposable
+    {
+        public void Dispose() => calls.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, call));
+    }
 }

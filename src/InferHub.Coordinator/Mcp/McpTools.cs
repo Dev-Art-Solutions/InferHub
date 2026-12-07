@@ -115,7 +115,7 @@ public sealed class McpTools(ILogger<McpTools> logger)
     }
 
     /// <summary>Null when no such tool exists <i>for this caller</i>: a tool a role does not hold is as absent as one never written.</summary>
-    public async Task<JsonObject?> CallAsync(HttpContext context, McpCaller caller, string name, JsonObject arguments, CancellationToken cancellationToken)
+    public async Task<JsonObject?> CallAsync(HttpContext context, McpCaller caller, string name, JsonObject arguments, McpProgress? progress, CancellationToken cancellationToken)
     {
         if (McpServiceTools.Services.FirstOrDefault(t => t.Name == name) is { } service)
         {
@@ -125,7 +125,7 @@ public sealed class McpTools(ILogger<McpTools> logger)
             }
 
             var options = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<McpOptions>>().CurrentValue;
-            return await service.InvokeAsync(arguments, McpSubRequests.For(context), new McpToolSettings(options.MaxInlineBytes), cancellationToken);
+            return await service.InvokeAsync(arguments, McpSubRequests.For(context), new McpToolSettings(options.MaxInlineBytes, progress), cancellationToken);
         }
 
         if (All.FirstOrDefault(t => t.Name == name) is not { } tool || !caller.Can(tool.Permission))
@@ -288,7 +288,11 @@ public sealed class McpTools(ILogger<McpTools> logger)
                 + (outcome.RetryAfterSeconds is { } retry ? $" (try again in {retry} s)" : ""));
         }
 
-        context.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        // A call answered as a stream (166 D1) has sent its headers; the tool result carries served_by either way.
+        if (!context.Response.HasStarted)
+        {
+            context.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        }
 
         string? responseJson = outcome.ResponseJson;
         var answer = new StringBuilder();

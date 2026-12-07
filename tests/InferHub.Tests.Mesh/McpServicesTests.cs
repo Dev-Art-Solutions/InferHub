@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.DependencyInjection;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -188,6 +189,146 @@ public class McpServicesTests
         {
             await solo.DisposeAsync();
             cleanup.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task APictureThatAsksForProgressReportsTheWorkersStepsAndIsTheRoutesPictureOnBothHosts()
+    {
+        await using var mesh = await ImageMesh.StartAsync(workerArguments: ["--image-step-ms", "60"]);
+        var (solo, cleanup) = await ImageFixture.SoloAsync(null, ["--image-step-ms", "60"]);
+
+        try
+        {
+            foreach (var client in new[] { mesh.Client, solo.Client })
+            {
+                var route = await client.PostAsync("/v1/images/generations", JsonContent.Create(new
+                {
+                    model = ImageFixture.Model,
+                    prompt = "a lighthouse",
+                    size = ImageFixture.Size,
+                    seed = 7,
+                    response_format = "b64_json"
+                }));
+                Assert.Equal(HttpStatusCode.OK, route.StatusCode);
+                var expected = (string)JsonNode.Parse(await route.Content.ReadAsStringAsync())!["data"]![0]!["b64_json"]!;
+
+                using var response = await StreamAsync(client, 1, "generate_image", ImageArguments(), "p1");
+                Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+                var events = await EventsAsync(response).ToListAsync();
+
+                var progress = events.Where(e => (string?)e["method"] == "notifications/progress").Select(e => e["params"]!).ToArray();
+                Assert.All(progress, p => Assert.Equal("p1", (string?)p["progressToken"]));
+                var values = progress.Select(p => (double)p["progress"]!).ToArray();
+                Assert.Equal(values.Distinct().Order().ToArray(), values); // only ever grows
+                var steps = progress.Where(p => p["total"] is not null).ToArray();
+                Assert.NotEmpty(steps);
+                Assert.All(steps, p => Assert.True((double)p["progress"]! <= (double)p["total"]!));
+
+                // The result is the stream's last event, and it is the picture the route draws.
+                var result = events[^1]["result"] as JsonObject ?? throw new Xunit.Sdk.XunitException(events[^1].ToJsonString());
+                Assert.Equal(expected, (string?)Block(result, "image")["data"]);
+            }
+        }
+        finally
+        {
+            await solo.DisposeAsync();
+            cleanup.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ACancelEndsTheCallAndStopsThePictureOnBothHosts()
+    {
+        await using var mesh = await ImageMesh.StartAsync(workerArguments: ["--image-step-ms", "300"]);
+        var (solo, cleanup) = await ImageFixture.SoloAsync(null, ["--image-step-ms", "300"]);
+
+        try
+        {
+            var hosts = new (HttpClient Client, InferHub.Shared.Images.ImageJobStore Store)[]
+            {
+                (mesh.Client, mesh.Jobs.Store),
+                (solo.Client, solo.Services.GetRequiredService<InferHub.Node.LocalApi.LocalImageJobRunner>().Store)
+            };
+
+            foreach (var (client, store) in hosts)
+            {
+                var jobs = new System.Collections.Concurrent.ConcurrentDictionary<Guid, bool>();
+                store.Changed += record => jobs[record.Id] = true;
+
+                using var response = await StreamAsync(client, 41, "generate_image", ImageArguments(), "p2");
+                var events = new List<JsonNode>();
+                await foreach (var message in EventsAsync(response))
+                {
+                    events.Add(message);
+
+                    // The first step the worker reports: the card is busy with this picture now.
+                    if (events.Count(e => e["params"]?["total"] is not null) == 1 && message["params"]?["total"] is not null)
+                    {
+                        var cancel = await client.PostAsync("/mcp", new StringContent(
+                            """{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":41,"reason":"the person stopped"}}""",
+                            Encoding.UTF8, "application/json"));
+                        Assert.Equal(HttpStatusCode.Accepted, cancel.StatusCode);
+                    }
+                }
+
+                Assert.Equal(-32800, (int)events[^1]["error"]!["code"]!);
+                Assert.Equal(41, (int)events[^1]["id"]!);
+
+                // The job under the call was asked to stop (47 D3), not left rendering for nobody.
+                var job = store.Peek(Assert.Single(jobs.Keys))!;
+                for (var i = 0; i < 100 && !job.IsTerminal; i++)
+                {
+                    await Task.Delay(100);
+                }
+
+                Assert.Equal("cancelled", job.State);
+            }
+        }
+        finally
+        {
+            await solo.DisposeAsync();
+            cleanup.Dispose();
+        }
+    }
+
+    private static JsonObject ImageArguments() => new()
+    {
+        ["model"] = ImageFixture.Model,
+        ["prompt"] = "a lighthouse",
+        ["size"] = ImageFixture.Size,
+        ["seed"] = 7
+    };
+
+    /// <summary>A <c>tools/call</c> that asks for progress, with the response left unread so its events can be followed.</summary>
+    private static async Task<HttpResponseMessage> StreamAsync(HttpClient client, int id, string tool, JsonObject arguments, string token)
+    {
+        var message = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject { ["name"] = tool, ["arguments"] = arguments, ["_meta"] = new JsonObject { ["progressToken"] = token } }
+        };
+        var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent(message.ToJsonString(), Encoding.UTF8, "application/json")
+        };
+        request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+        var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return response;
+    }
+
+    private static async IAsyncEnumerable<JsonNode> EventsAsync(HttpResponseMessage response)
+    {
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        while (await reader.ReadLineAsync() is { } line)
+        {
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                yield return JsonNode.Parse(line[5..])!;
+            }
         }
     }
 

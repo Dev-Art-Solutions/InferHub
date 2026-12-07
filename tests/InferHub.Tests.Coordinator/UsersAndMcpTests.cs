@@ -191,6 +191,21 @@ public sealed class UsersAndMcpTests
         Assert.Equal("system", job["messages"]![0]!["role"]!.GetValue<string>());
         Assert.Equal(20, job["options"]!["num_predict"]!.GetValue<int>());
 
+        // Phase 166: the same chat asked with a progress token is answered as a stream whose last event is the same result.
+        // (Found live: the tool set a response header after the stream had started.)
+        var asking = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent(
+                """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"chat","arguments":{"model":"llama3","prompt":"Capital of France?"},"_meta":{"progressToken":"t"}}}""",
+                Encoding.UTF8, "application/json")
+        };
+        asking.Headers.Authorization = new AuthenticationHeaderValue("Bearer", user);
+        asking.Headers.Accept.ParseAdd("application/json, text/event-stream");
+        var streamed = await hub.Http.SendAsync(asking);
+        Assert.Equal("text/event-stream", streamed.Content.Headers.ContentType?.MediaType);
+        var lastEvent = JsonNode.Parse((await streamed.Content.ReadAsStringAsync()).Split('\n').Last(l => l.StartsWith("data:"))[5..])!;
+        Assert.Equal("Paris.", lastEvent["result"]!["content"]![0]!["text"]!.GetValue<string>());
+
         // A tool the role does not hold is absent, not forbidden; a viewer cannot chat.
         var refused = await Body(await Call(hub.Http, viewer, "chat", new JsonObject { ["model"] = "llama3", ["prompt"] = "hi" }));
         Assert.Equal(-32602, refused["error"]!["code"]!.GetValue<int>());
@@ -382,6 +397,7 @@ public sealed class UsersAndMcpTests
                 builder.Services.AddSingleton<UserDirectory>();
                 builder.Services.AddSingleton<OAuthStore>();
                 builder.Services.AddSingleton<McpSessions>();
+                builder.Services.AddSingleton<McpCalls>();
                 builder.Services.AddSingleton<McpTools>();
             },
             map: app =>

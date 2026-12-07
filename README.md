@@ -6813,6 +6813,29 @@ sign-in page, and the person pastes **their own** `ihu_…` key. Discovery at `/
 be reachable from the internet over https, and `Mcp:PublicUrl` set to that address — behind a TLS proxy the request says `http`, and
 both vendors refuse an issuer that does. An OAuth token is good for `/mcp` only.
 
+### Progress and cancel (v3.127+)
+
+A `tools/call` that carries `_meta.progressToken` (and accepts `text/event-stream`) is answered as an SSE stream:
+`notifications/progress` while the tool runs, then the result as the last event. A call without a token gets one JSON body, as
+before.
+
+```
+data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p1","progress":0,"message":"queued, position 1"}}
+data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p1","progress":12,"total":30,"message":"step 12 of 30"}}
+data: {"jsonrpc":"2.0","id":7,"result":{ … }}
+```
+
+- `generate_image` reports the worker's own steps. Asked with a token it runs as an image job, so it is not bound by
+  `Images:SyncMaxWaitSeconds`.
+- A tool that measures nothing (`chat`, `speak`, …) is told every `Mcp:ProgressSeconds` (10; `0` = off) that the call is still
+  running, as whole seconds elapsed.
+- `notifications/cancelled` with the call's `requestId` stops it: the route under the tool is cancelled as if its client had
+  left, and a picture's job ends `cancelled`. The call is answered with error `-32800`. Only the caller who made a call can
+  cancel it.
+- `mcp-stdio` passes each event on as it arrives and, on a cancel, ends the request it names.
+
+The same holds on a node (`LocalApi:Mcp:ProgressSeconds`).
+
 ### A node as an MCP server, and Claude Desktop (v3.126+)
 
 A solo node (`LocalApi:Enabled=true`) serves `/mcp` too, with its own services as the tools — `list_models`, `chat`, `embed` and every

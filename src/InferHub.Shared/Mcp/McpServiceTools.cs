@@ -27,8 +27,11 @@ public sealed record McpSubResponse(int Status, string? ContentType, byte[] Body
 public delegate Task<McpSubResponse> McpSend(McpSubRequest request, CancellationToken cancellationToken);
 
 /// <summary>Per-host settings a tool reads.</summary>
-public sealed record McpToolSettings(long MaxInlineBytes = McpToolSettings.DefaultMaxInlineBytes)
+public sealed record McpToolSettings(long MaxInlineBytes = McpToolSettings.DefaultMaxInlineBytes, McpProgress? Progress = null)
 {
+    /// <summary>How often a tool that follows a job reads it (166 D2).</summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(500);
+
     public const long DefaultMaxInlineBytes = 16L * 1024 * 1024;
 }
 
@@ -290,6 +293,13 @@ public static class McpServiceTools
         var body = new JsonObject { ["response_format"] = "b64_json" };
         Copy(arguments, body, "model", "prompt", "negative_prompt", "size", "n", "seed");
 
+        // The client asked how far the call is: follow the job the picture is, by its own steps (166 D2).
+        if (settings.Progress is not null)
+        {
+            body.Remove("response_format");
+            return await GenerateImageJobAsync(arguments, body, send, settings, cancellationToken);
+        }
+
         var response = await send(Json("POST", "/v1/images/generations", body), cancellationToken);
         if (!response.Ok)
         {
@@ -310,6 +320,102 @@ public static class McpServiceTools
         var structured = new JsonObject { ["model"] = model, ["images"] = blocks.Count };
         Copy(answer as JsonObject ?? new JsonObject(), structured, "created");
         return McpJson.Ok($"{blocks.Count} image(s) from {model}.", structured, blocks.ToArray());
+    }
+
+    /// <summary>
+    /// The same picture through the job routes (47 D1: the synchronous route is "submit a job and wait"), so the worker's
+    /// steps can be passed on while it renders. A cancel deletes the job, which is the route's own cooperative cancel (47 D3).
+    /// </summary>
+    private static async Task<JsonObject> GenerateImageJobAsync(JsonObject arguments, JsonObject body, McpSend send, McpToolSettings settings, CancellationToken cancellationToken)
+    {
+        var submitted = await send(Json("POST", "/api/images/jobs", body), cancellationToken);
+        if (!submitted.Ok)
+        {
+            return RouteFailure(submitted);
+        }
+
+        var job = JsonNode.Parse(submitted.Body);
+        if (McpJson.Str(McpJson.Get(job, "id")) is not { Length: > 0 } id)
+        {
+            return McpJson.Fail("generate_image: the job route answered without a job id");
+        }
+
+        var values = new Dictionary<string, string> { ["id"] = id };
+        var model = McpJson.Str(arguments["model"]);
+        try
+        {
+            var lastStep = 0;
+            await settings.Progress!(0, null, McpJson.Int(McpJson.Get(job, "queuePosition")) is { } place ? $"queued, position {place}" : "queued");
+
+            while (true)
+            {
+                var state = McpJson.Str(McpJson.Get(job, "state"));
+                if (McpJson.Int(McpJson.Get(job, "step")) is { } step && step > lastStep)
+                {
+                    lastStep = step;
+                    var total = McpJson.Int(McpJson.Get(job, "totalSteps"));
+                    await settings.Progress(step, total, total is null ? $"step {step}" : $"step {step} of {total}");
+                }
+
+                if (state == "succeeded")
+                {
+                    break;
+                }
+
+                if (state is "failed" or "cancelled" or "expired")
+                {
+                    var why = McpJson.Str(McpJson.Get(job, "error")) ?? McpJson.Str(McpJson.Get(job, "reason")) ?? state;
+                    return McpJson.Fail($"generate_image: {state}: {why}");
+                }
+
+                await Task.Delay(settings.PollInterval, cancellationToken);
+                var read = await send(new McpSubRequest("GET", "/api/images/jobs/{id}", values), cancellationToken);
+                if (!read.Ok)
+                {
+                    return RouteFailure(read);
+                }
+
+                job = JsonNode.Parse(read.Body);
+            }
+
+            var blocks = new List<JsonObject>();
+            foreach (var image in McpJson.Get(job, "images") as JsonArray ?? [])
+            {
+                var index = McpJson.Int(McpJson.Get(image, "index")) ?? blocks.Count;
+                var content = await send(
+                    new McpSubRequest("GET", "/api/images/jobs/{id}/content/{index:int}", new Dictionary<string, string> { ["id"] = id, ["index"] = index.ToString() }),
+                    cancellationToken);
+                if (!content.Ok)
+                {
+                    return RouteFailure(content);
+                }
+
+                var data = Convert.ToBase64String(content.Body);
+                blocks.Add(new JsonObject
+                {
+                    ["type"] = "image",
+                    ["data"] = data,
+                    ["mimeType"] = content.ContentType?.Split(';')[0].Trim() is { Length: > 0 } type ? type : ImageMediaType(data)
+                });
+            }
+
+            var structured = new JsonObject { ["model"] = model, ["images"] = blocks.Count };
+            return McpJson.Ok($"{blocks.Count} image(s) from {model}.", structured, blocks.ToArray());
+        }
+        catch (OperationCanceledException)
+        {
+            // The caller gave up. The job is asked to stop, on a token of its own: the caller's is already cancelled.
+            using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                await send(new McpSubRequest("DELETE", "/api/images/jobs/{id}", values), grace.Token);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException)
+            {
+            }
+
+            throw;
+        }
     }
 
     /// <summary>From the first bytes of the base64, never defaulted blindly (29 D3); a worker's answer is PNG unless it says otherwise.</summary>

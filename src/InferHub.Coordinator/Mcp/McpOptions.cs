@@ -29,6 +29,12 @@ public sealed class McpOptions
     /// </summary>
     public long MaxInlineBytes { get; set; } = InferHub.Shared.Mcp.McpToolSettings.DefaultMaxInlineBytes;
 
+    /// <summary>
+    /// Phase 166: how often a tool call that asked for progress, and whose tool measures none, is told the call is still
+    /// running (whole seconds elapsed). 0 turns the heartbeat off; a tool's own progress is sent either way.
+    /// </summary>
+    public int ProgressSeconds { get; set; } = 10;
+
     public McpOAuthOptions OAuth { get; set; } = new();
 }
 

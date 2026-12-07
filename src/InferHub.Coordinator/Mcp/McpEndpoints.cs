@@ -97,7 +97,7 @@ public static class McpEndpoints
         return options.AllowedOrigins.Any(allowed => string.Equals(allowed.Trim().TrimEnd('/'), origin.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
     }
 
-    private static async Task<IResult> HandlePostAsync(HttpContext context, McpSessions sessions, McpTools tools)
+    private static async Task<IResult> HandlePostAsync(HttpContext context, McpSessions sessions, McpCalls calls, McpTools tools)
     {
         if (Guard(context, out var caller) is { } refused)
         {
@@ -139,9 +139,40 @@ public static class McpEndpoints
             OrganisationScope.Begin(policy, policy.OrganisationOf(caller!.Client.Organisation));
         }
 
-        var answer = await McpProtocol.HandleAsync(message, new Host(context, caller!, sessions, tools), context.RequestAborted);
+        var host = new Host(context, caller!, sessions, tools);
+        var seconds = context.RequestServices.GetRequiredService<IOptionsMonitor<McpOptions>>().CurrentValue.ProgressSeconds;
+        var exchange = new McpExchange(caller!.Who, calls, Heartbeat: TimeSpan.FromSeconds(Math.Max(0, seconds)));
+
+        // 166 D1: a call that asks for progress is answered as a stream, the notifications first and the result last.
+        // Everything else is one JSON body, as it always was (154 D1).
+        if (McpProtocol.ProgressTokenOf(message) is not null && AcceptsEventStream(context.Request))
+        {
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = "text/event-stream";
+            context.Response.Headers.CacheControl = "no-cache, no-store";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+            await context.Response.Body.FlushAsync(context.RequestAborted);
+
+            async Task WriteAsync(JsonNode node)
+            {
+                await context.Response.WriteAsync("event: message\ndata: " + node.ToJsonString() + "\n\n", context.RequestAborted);
+                await context.Response.Body.FlushAsync(context.RequestAborted);
+            }
+
+            if (await McpProtocol.HandleAsync(message, host, context.RequestAborted, exchange with { Notify = WriteAsync }) is { } last)
+            {
+                await WriteAsync(last);
+            }
+
+            return Results.Empty;
+        }
+
+        var answer = await McpProtocol.HandleAsync(message, host, context.RequestAborted, exchange);
         return answer is null ? Results.Accepted() : Json(answer);
     }
+
+    internal static bool AcceptsEventStream(HttpRequest request)
+        => request.Headers.Accept.Any(value => value is not null && value.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>This hub's side of the protocol for one HTTP request (165 D2).</summary>
     private sealed class Host(HttpContext context, McpCaller caller, McpSessions sessions, McpTools tools) : IMcpHost
@@ -158,8 +189,8 @@ public static class McpEndpoints
 
         public JsonArray ListTools() => tools.List(caller);
 
-        public Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, CancellationToken cancellationToken)
-            => tools.CallAsync(context, caller, name, arguments, cancellationToken);
+        public Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, McpProgress? progress, CancellationToken cancellationToken)
+            => tools.CallAsync(context, caller, name, arguments, progress, cancellationToken);
 
         public string StartSession(string protocolVersion)
         {

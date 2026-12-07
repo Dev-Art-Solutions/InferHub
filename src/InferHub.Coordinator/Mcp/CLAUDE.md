@@ -13,7 +13,7 @@ MCP server that an assistant (Claude Code, claude.ai, ChatGPT, the Claude and Op
 | `Users/UserDirectory.cs` | the users, their hashed keys, `users.json`; `Resolve(token)`, `Authenticate(user, key)` |
 | `Users/UserEndpoints.cs` | `/api/admin/users[/{id}[/keys[/{keyId}]\|/sessions]]`, `/api/admin/roles` |
 | `Auth/AdminApiKeyMiddleware.cs`, `Auth/BearerApiKeyMiddleware.cs` | where a user key is read and its role enforced (`WhyRefused`, `IsDiscovery`) |
-| `Shared/Mcp/McpProtocol.cs` | the JSON-RPC methods both hosts serve (`IMcpHost`), `McpJson`, `McpSessions` (165 D2) |
+| `Shared/Mcp/McpProtocol.cs` | the JSON-RPC methods both hosts serve (`IMcpHost`), `McpJson`, `McpSessions` (165 D2); progress, the heartbeat and `McpCalls` (166) |
 | `Shared/Mcp/McpServiceTools.cs` | the service tools — pictures, speech, transcripts, video, retrieval, rerank, any tool — over their routes (165 D1, D4) |
 | `Shared/Mcp/McpStdioBridge.cs`, `Node/McpStdioCommand.cs` | `mcp-stdio`: stdio to a `/mcp` URL, for a client that only starts a command (165 D5) |
 | `Mcp/McpSubRequests.cs`, `Node/LocalApi/LocalMcpEndpoints.cs` | each host's sub-request invoker, and a solo node's `/mcp` (165 D1, D3) |
@@ -149,3 +149,44 @@ from source; `speak` → `transcribe` round trip and `chat` on both; `search_col
 attached to the hub over HTTP and to the node through `mcp-stdio`, each calling the tools. **Not established:** the OpenAI Responses
 API's `mcp` tool and ChatGPT live (both need a public URL), a cluster peer's services, ingestion as a tool (not offered — a document
 upload is a decision a person makes), and a node-owned corpus is listed by name only.
+
+### Phase 166 (a long tool call says how far it is, and a cancel stops it)
+
+Found from 165: a picture through `/mcp` answered nothing until it existed, and `notifications/cancelled` was read as a
+notification and dropped, so a card kept rendering for a person who had stopped the assistant.
+
+**D1, load-bearing — a call without a progress token is answered exactly as before; the token is what asks for a stream.** 154 D1's
+one JSON body stays the answer unless the request is a single `tools/call` carrying `_meta.progressToken` with an `Accept` that
+includes `text/event-stream`. Then the status and `Content-Type: text/event-stream` go out at once and each message is one
+`event: message` / `data:` pair: the `notifications/progress`, then the result as the last event. A batch is never streamed.
+**Rejected: always SSE** — a client that asked for nothing would get a different wire. **Rejected: a config switch** — the client
+says per call whether it listens. *Found live:* a tool that sets a response header (`chat`'s `X-InferHub-Served-By`) throws once
+the stream has started; it checks `Response.HasStarted`, and the result carries `served_by` either way.
+
+**D2 — progress is the tool's own measurement, and a heartbeat only where the tool has none.** `McpToolSettings.Progress` is set
+when the client asked. `generate_image` then submits `/api/images/jobs`, reads the job every 500 ms (`step`, `totalSteps`), fetches
+`/content/{i}` and returns the same blocks — the same queue and metering as `/v1/images/generations`, which is "submit a job and
+wait" (47 D1), and not bounded by `Images:SyncMaxWaitSeconds`. Without the callback it is 165's one sub-request, byte for byte. A
+tool that reports nothing gets the protocol's heartbeat every `Mcp:ProgressSeconds` / `LocalApi:Mcp:ProgressSeconds` (10; 0 = off):
+`progress` is whole seconds elapsed with no `total` — a measurement, not a guess — and it stops for good at the tool's first own
+report. `McpProtocol` drops a value that does not grow (the spec's MUST). **Rejected: a percentage made up from a typical
+duration.** **Rejected: progress for `chat` tokens** — a partial answer is content, not progress (47 D2).
+
+**D3 — a cancel is found by who sent it and the request id, and it cancels the token the route runs on.** `McpCalls` keeps
+`(who, id) → CancellationTokenSource` for the length of a `tools/call`; `notifications/cancelled` with `params.requestId` cancels
+it. A service tool's sub-request runs on that token (165 D1), so the route sees a client that left, which already reaches the node
+(107 D3); the job-following picture deletes its job on a token of its own, the route's cooperative cancel (47 D3). The call ends
+with `-32800`, which the spec lets a client ignore. Bound to the caller for 154 D1's reason — an id is not a credential.
+**Rejected: keying on the session** — stateless clients exist. Each hub of a cluster knows only its own calls.
+
+**D4 — the bridge writes each event as it arrives, and a cancel aborts the request it names.** `McpStdioBridge` reads with
+`ResponseHeadersRead` and writes a `data:` message when its blank line arrives; 165 read the whole body first, which would have
+delivered every progress line at the end (107 D5's bug again). `notifications/cancelled` from stdin cancels that call's own HTTP
+request — the server sees `RequestAborted` — and is forwarded too; the bridge writes nothing for a call it cancelled.
+
+**Verified live (v3.127.0):** a hub with a meshed node and a solo node from source, the picture tool backed by the repository's
+test worker at 400 ms a step. On both: steps 1 to 30 as events and the picture last; a cancel at step 6 ended the call with
+`-32800` and the job `cancelled`; a long `chat` got a heartbeat every 2 s. Claude Code sends a progress token on its own and was
+answered as a stream over HTTP and through `mcp-stdio`; a cancel through the bridge left the job `cancelled`. **Not established:**
+a real diffusion card, what claude.ai, ChatGPT and the OpenAI Responses API do with progress (a public URL), whether a given client
+resets its tool timeout on a progress line, and `create_video`/`get_video`, which stay a poll.

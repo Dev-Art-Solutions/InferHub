@@ -334,6 +334,7 @@ internal sealed class ImageMesh : IAsyncDisposable
         // Phase 165: /mcp beside the routes, so a test can compare a tool with the route it runs on.
         builder.Services.Configure<InferHub.Coordinator.Mcp.McpOptions>(options => options.Enabled = true);
         builder.Services.AddSingleton<InferHub.Shared.Mcp.McpSessions>();
+        builder.Services.AddSingleton<InferHub.Shared.Mcp.McpCalls>();
         builder.Services.AddSingleton<InferHub.Coordinator.Mcp.McpTools>();
 
         app = builder.Build();

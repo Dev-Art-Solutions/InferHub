@@ -124,6 +124,257 @@ public class McpProtocolTests
         Assert.Equal(-32000, (int)line["error"]!["code"]!);
     }
 
+    [Fact]
+    public async Task ACallThatAsksForProgressIsToldAndOneThatDoesNotIsNot()
+    {
+        var sent = new List<JsonObject>();
+        var host = new FakeHost
+        {
+            Tool = async (_, progress, _) =>
+            {
+                if (progress is not null)
+                {
+                    await progress(1, 3, "step 1 of 3");
+                    await progress(1, 3, "again"); // does not grow: not sent
+                    await progress(3, 3, "step 3 of 3");
+                }
+
+                return McpJson.Ok(progress is null ? "quiet" : "told", null);
+            }
+        };
+        var exchange = new McpExchange("me", new McpCalls(), node => { sent.Add(node); return Task.CompletedTask; });
+
+        var asked = JsonNode.Parse("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","_meta":{"progressToken":"tok"}}}""");
+        Assert.NotNull(McpProtocol.ProgressTokenOf(asked));
+        var answer = await McpProtocol.HandleAsync(asked, host, CancellationToken.None, exchange);
+        Assert.Equal("told", (string?)answer!["result"]!["content"]![0]!["text"]);
+        Assert.Equal([1d, 3d], sent.Select(n => (double)n["params"]!["progress"]!).ToArray());
+        Assert.All(sent, n => Assert.Equal("tok", (string?)n["params"]!["progressToken"]));
+        Assert.Equal("notifications/progress", (string?)sent[0]["method"]);
+
+        // No token, or a transport that cannot carry a notification: the tool is not asked to report.
+        sent.Clear();
+        var plain = JsonNode.Parse("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"t"}}""");
+        Assert.Null(McpProtocol.ProgressTokenOf(plain));
+        Assert.Equal("quiet", (string?)(await McpProtocol.HandleAsync(plain, host, CancellationToken.None, exchange))!["result"]!["content"]![0]!["text"]);
+        Assert.Equal("quiet", (string?)(await McpProtocol.HandleAsync(asked, host, CancellationToken.None))!["result"]!["content"]![0]!["text"]);
+        Assert.Empty(sent);
+    }
+
+    [Fact]
+    public async Task AToolThatMeasuresNothingGetsAHeartbeatOfElapsedSeconds()
+    {
+        var sent = new List<JsonObject>();
+        var host = new FakeHost
+        {
+            Tool = async (_, _, ct) =>
+            {
+                await Task.Delay(400, ct);
+                return McpJson.Ok("done", null);
+            }
+        };
+        var exchange = new McpExchange("me", null, node => { lock (sent) { sent.Add(node); } return Task.CompletedTask; }, TimeSpan.FromMilliseconds(50));
+
+        await McpProtocol.HandleAsync(
+            JsonNode.Parse("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","_meta":{"progressToken":9}}}"""),
+            host, CancellationToken.None, exchange);
+
+        // Whole seconds, so several beats inside one second are one notification: the value must grow to be sent.
+        var beat = Assert.Single(sent);
+        Assert.Equal(9, (int)beat["params"]!["progressToken"]!);
+        Assert.Null(beat["params"]!["total"]);
+    }
+
+    [Fact]
+    public async Task ACancelStopsTheCallItNamesAndOnlyForTheCallerWhoMadeIt()
+    {
+        var calls = new McpCalls();
+        var started = new TaskCompletionSource();
+        var host = new FakeHost
+        {
+            Tool = async (_, _, ct) =>
+            {
+                started.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                return null;
+            }
+        };
+
+        var running = McpProtocol.HandleAsync(
+            JsonNode.Parse("""{"jsonrpc":"2.0","id":"c1","method":"tools/call","params":{"name":"t"}}"""),
+            host, CancellationToken.None, new McpExchange("alice", calls));
+        await started.Task;
+        Assert.Equal(1, calls.Count);
+
+        var cancel = JsonNode.Parse("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"c1"}}""");
+        Assert.Null(await McpProtocol.HandleAsync(cancel, host, CancellationToken.None, new McpExchange("bob", calls)));
+        Assert.False(running.IsCompleted); // an id is not a credential
+
+        Assert.Null(await McpProtocol.HandleAsync(cancel, host, CancellationToken.None, new McpExchange("alice", calls)));
+        var answer = await running.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(McpProtocol.RequestCancelled, (int)answer!["error"]!["code"]!);
+        Assert.Equal("c1", (string?)answer["id"]);
+        Assert.Equal(0, calls.Count);
+    }
+
+    [Fact]
+    public async Task APictureAskedWithProgressFollowsItsJobAndDeletesItWhenTheCallerLeaves()
+    {
+        var tool = McpServiceTools.Services.Single(t => t.Name == "generate_image");
+        var seen = new List<string>();
+        var reads = 0;
+        Task<McpSubResponse> Send(McpSubRequest request, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            seen.Add($"{request.Method} {request.Pattern}");
+            string Job(string state, int? step) => $$"""{"id":"j1","state":"{{state}}"{{(step is null ? "" : $",\"step\":{step},\"totalSteps\":4")}}{{(state == "succeeded" ? ",\"images\":[{\"index\":0}]" : "")}}}""";
+            return Task.FromResult(request switch
+            {
+                { Method: "POST" } => new McpSubResponse(202, "application/json", Encoding.UTF8.GetBytes(Job("queued", null))),
+                { Method: "GET", Pattern: "/api/images/jobs/{id}" } => new McpSubResponse(200, "application/json",
+                    Encoding.UTF8.GetBytes(++reads switch { 1 => Job("running", 2), 2 => Job("running", 4), _ => Job("succeeded", 4) })),
+                { Method: "GET" } => new McpSubResponse(200, "image/png", [0x89, 0x50, 0x4E, 0x47]),
+                _ => new McpSubResponse(202, "application/json", "{}"u8.ToArray())
+            });
+        }
+
+        var progress = new List<(double Value, double? Total, string? Message)>();
+        var settings = new McpToolSettings(Progress: (v, t, m) => { progress.Add((v, t, m)); return Task.CompletedTask; }) { PollInterval = TimeSpan.FromMilliseconds(1) };
+        var arguments = new JsonObject { ["model"] = "sdxl", ["prompt"] = "a lighthouse" };
+
+        var result = await tool.InvokeAsync(arguments, Send, settings, CancellationToken.None);
+        Assert.Equal("image/png", (string?)result["content"]![1]!["mimeType"]);
+        Assert.Equal(Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47]), (string?)result["content"]![1]!["data"]);
+        Assert.Equal([(0d, null, "queued"), (2d, 4d, "step 2 of 4"), (4d, 4d, "step 4 of 4")], progress);
+        Assert.Equal("POST /api/images/jobs", seen[0]);
+        Assert.DoesNotContain(seen, s => s.StartsWith("DELETE"));
+
+        // Without the callback it is the one request to the synchronous route, as before.
+        seen.Clear();
+        await tool.InvokeAsync(arguments, Send, new McpToolSettings(), CancellationToken.None);
+        Assert.Equal(["POST /v1/images/generations"], seen);
+
+        // The caller leaves while the job renders: the job is deleted, on a token that is not the caller's.
+        seen.Clear();
+        reads = -1000;
+        using var leaving = new CancellationTokenSource();
+        var slow = settings with { Progress = (v, _, _) => { if (v > 0) { leaving.Cancel(); } return Task.CompletedTask; } };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.InvokeAsync(arguments, Send, slow, leaving.Token));
+        Assert.Equal("DELETE /api/images/jobs/{id}", seen[^1]);
+    }
+
+    [Fact]
+    public async Task TheBridgeWritesAStreamedEventWhenItArrivesAndACancelEndsTheRequestItNames()
+    {
+        var server = new StreamingServer();
+        var output = new SignallingWriter();
+        var bridge = new McpStdioBridge(new HttpClient(server), new Uri("http://hub.test/mcp"), null, output, TextWriter.Null);
+        var input = new System.IO.Pipelines.Pipe();
+        var writer = new StreamWriter(input.Writer.AsStream()) { AutoFlush = true };
+        var run = bridge.RunAsync(new StreamReader(input.Reader.AsStream()), CancellationToken.None);
+
+        await writer.WriteLineAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"t","_meta":{"progressToken":"p"}}}""");
+
+        // The progress line is out while the server still holds the stream open: nothing waited for the end.
+        var first = JsonNode.Parse(await output.NextAsync())!;
+        Assert.Equal("notifications/progress", (string?)first["method"]);
+        Assert.False(server.Aborted.Task.IsCompleted);
+
+        await writer.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}""");
+        await server.Aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        writer.Close();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, output.Lines); // the cancelled call gets no answer from the bridge
+        Assert.Contains("notifications/cancelled", server.Methods);
+    }
+
+    /// <summary>Answers a tools/call with one SSE event and then holds the stream open until the request is aborted.</summary>
+    private sealed class StreamingServer : HttpMessageHandler
+    {
+        public TaskCompletionSource Aborted { get; } = new();
+        public List<string> Methods { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Delete)
+            {
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
+            var method = (string)JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!["method"]!;
+            lock (Methods)
+            {
+                Methods.Add(method);
+            }
+
+            if (method != "tools/call")
+            {
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }
+
+            var pipe = new System.IO.Pipelines.Pipe();
+            await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(
+                "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":\"p\",\"progress\":1}}\n\n"), cancellationToken);
+            // With ResponseHeadersRead the request's token is done once the headers are back; what an abort looks like from
+            // here on is the response's stream being closed under the read.
+            var content = new StreamContent(new ClosingStream(pipe.Reader.AsStream(), () => Aborted.TrySetResult()));
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }
+    }
+
+    private sealed class ClosingStream(Stream inner, Action closed) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => inner.ReadAsync(buffer, cancellationToken);
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            closed();
+            inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class SignallingWriter : StringWriter
+    {
+        private readonly System.Threading.Channels.Channel<string> lines = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        private int count;
+
+        public int Lines => count;
+
+        public override Task WriteLineAsync(string? value)
+        {
+            Interlocked.Increment(ref count);
+            lines.Writer.TryWrite(value ?? "");
+            return Task.CompletedTask;
+        }
+
+        public async Task<string> NextAsync()
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            return await lines.Reader.ReadAsync(limit.Token);
+        }
+    }
+
     private static Task<JsonNode?> Handle(IMcpHost host, string json) => McpProtocol.HandleAsync(JsonNode.Parse(json), host, CancellationToken.None);
 
     private sealed class FakeHost : IMcpHost
@@ -134,7 +385,10 @@ public class McpProtocolTests
 
         public JsonArray ListTools() => [];
 
-        public Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, CancellationToken cancellationToken) => Task.FromResult<JsonObject?>(null);
+        public Func<JsonObject, McpProgress?, CancellationToken, Task<JsonObject?>>? Tool { get; set; }
+
+        public Task<JsonObject?> CallToolAsync(string name, JsonObject arguments, McpProgress? progress, CancellationToken cancellationToken)
+            => Tool is null ? Task.FromResult<JsonObject?>(null) : Tool(arguments, progress, cancellationToken);
 
         public string StartSession(string protocolVersion) => Session = protocolVersion;
     }
