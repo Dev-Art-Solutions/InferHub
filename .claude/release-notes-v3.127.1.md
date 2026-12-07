@@ -28,3 +28,20 @@ Tests:
   the two pictures the route draws for the same request. It failed before the fix.
 - `McpProtocolTests` (Shared): the picture's job path ends with the one read of `/content`.
 - Full suite: 3183 passed, 83 skipped.
+
+## Published image check
+
+The coordinator's and the node's `/app` were taken from GHCR's `inferhub-coordinator:3.127.1` and `inferhub-node:3.127.1`
+through the registry API (revision `6e4f444` on both) and run natively on this Windows box: a coordinator, a meshed node
+and a solo node, with the picture tool backed by the test worker at 400 ms a step. This is also the published check of
+phase 166.
+
+- On both hosts, a picture with a token arrived as a stream: `queued`, steps up to `step 30 of 30`, then the picture.
+  A call with no token was answered as `application/json`.
+- On both hosts, a call with a token and `n=2` returned two pictures.
+- On both hosts, a cancel sent at step 6 ended the call with `-32800`, and the job's state was `cancelled`.
+- The published node's own `mcp-stdio`, pointed at the solo node, answered `initialize` with `inferhub-node 3.127.1`. It
+  passed the progress lines on over 12 s as they came, returned two pictures for `n=2`, and wrote no answer for a
+  cancelled call, whose job ended `cancelled`.
+
+The images themselves were not run in Docker. A real diffusion model was not run.
