@@ -64,3 +64,8 @@ Tests:
   the stream; its timeout was not tested.
 - **`create_video` and `get_video`** still work by asking again; they report no progress of their own.
 - **In a cluster**, a cancel must reach the coordinator that is running the call.
+
+## Known issue, fixed in v3.127.1
+
+`generate_image` asked with a progress token and `n` of 2 or more answers with an error instead of the pictures. One
+picture, and any call without a token, are not affected. Use v3.127.1.

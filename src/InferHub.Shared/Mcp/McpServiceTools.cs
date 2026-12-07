@@ -378,24 +378,23 @@ public static class McpServiceTools
                 job = JsonNode.Parse(read.Body);
             }
 
-            var blocks = new List<JsonObject>();
-            foreach (var image in McpJson.Get(job, "images") as JsonArray ?? [])
+            // One read for every picture: a job hands its pictures over once (phase 56), so reading
+            // image 0 by its index would drop image 1.
+            var content = await send(new McpSubRequest("GET", "/api/images/jobs/{id}/content", values), cancellationToken);
+            if (!content.Ok)
             {
-                var index = McpJson.Int(McpJson.Get(image, "index")) ?? blocks.Count;
-                var content = await send(
-                    new McpSubRequest("GET", "/api/images/jobs/{id}/content/{index:int}", new Dictionary<string, string> { ["id"] = id, ["index"] = index.ToString() }),
-                    cancellationToken);
-                if (!content.Ok)
-                {
-                    return RouteFailure(content);
-                }
+                return RouteFailure(content);
+            }
 
-                var data = Convert.ToBase64String(content.Body);
+            var blocks = new List<JsonObject>();
+            foreach (var image in McpJson.Get(JsonNode.Parse(content.Body), "data") as JsonArray ?? [])
+            {
+                var data = (string?)McpJson.Get(image, "b64_json") ?? "";
                 blocks.Add(new JsonObject
                 {
                     ["type"] = "image",
                     ["data"] = data,
-                    ["mimeType"] = content.ContentType?.Split(';')[0].Trim() is { Length: > 0 } type ? type : ImageMediaType(data)
+                    ["mimeType"] = (string?)McpJson.Get(image, "media_type") is { Length: > 0 } type ? type : ImageMediaType(data)
                 });
             }
 

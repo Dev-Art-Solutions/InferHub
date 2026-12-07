@@ -233,7 +233,8 @@ public class McpProtocolTests
                 { Method: "POST" } => new McpSubResponse(202, "application/json", Encoding.UTF8.GetBytes(Job("queued", null))),
                 { Method: "GET", Pattern: "/api/images/jobs/{id}" } => new McpSubResponse(200, "application/json",
                     Encoding.UTF8.GetBytes(++reads switch { 1 => Job("running", 2), 2 => Job("running", 4), _ => Job("succeeded", 4) })),
-                { Method: "GET" } => new McpSubResponse(200, "image/png", [0x89, 0x50, 0x4E, 0x47]),
+                { Method: "GET", Pattern: "/api/images/jobs/{id}/content" } => new McpSubResponse(200, "application/json",
+                    """{"data":[{"index":0,"media_type":"image/png","b64_json":"iVBORw=="}]}"""u8.ToArray()),
                 _ => new McpSubResponse(202, "application/json", "{}"u8.ToArray())
             });
         }
@@ -247,6 +248,7 @@ public class McpProtocolTests
         Assert.Equal(Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47]), (string?)result["content"]![1]!["data"]);
         Assert.Equal([(0d, null, "queued"), (2d, 4d, "step 2 of 4"), (4d, 4d, "step 4 of 4")], progress);
         Assert.Equal("POST /api/images/jobs", seen[0]);
+        Assert.Equal("GET /api/images/jobs/{id}/content", seen[^1]); // every picture in one read: a job hands them over once
         Assert.DoesNotContain(seen, s => s.StartsWith("DELETE"));
 
         // Without the callback it is the one request to the synchronous route, as before.

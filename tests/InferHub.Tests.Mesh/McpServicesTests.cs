@@ -237,6 +237,52 @@ public class McpServicesTests
         }
     }
 
+    /// <summary>
+    /// A job hands its pictures over once (phase 56): reading one drops the rest. So a call that
+    /// asks for progress and for two pictures must get both, as the call without a token does.
+    /// </summary>
+    [Fact]
+    public async Task TwoPicturesThatAskForProgressBothArriveOnBothHosts()
+    {
+        await using var mesh = await ImageMesh.StartAsync(workerArguments: ["--image-step-ms", "20"]);
+        var (solo, cleanup) = await ImageFixture.SoloAsync(null, ["--image-step-ms", "20"]);
+
+        try
+        {
+            foreach (var client in new[] { mesh.Client, solo.Client })
+            {
+                var route = await client.PostAsync("/v1/images/generations", JsonContent.Create(new
+                {
+                    model = ImageFixture.Model,
+                    prompt = "a lighthouse",
+                    size = ImageFixture.Size,
+                    seed = 7,
+                    n = 2,
+                    response_format = "b64_json"
+                }));
+                Assert.Equal(HttpStatusCode.OK, route.StatusCode);
+                var expected = JsonNode.Parse(await route.Content.ReadAsStringAsync())!["data"]!.AsArray()
+                    .Select(d => (string)d!["b64_json"]!).ToArray();
+                Assert.Equal(2, expected.Length);
+
+                var arguments = ImageArguments();
+                arguments["n"] = 2;
+                using var response = await StreamAsync(client, 3, "generate_image", arguments, "p3");
+                var events = await EventsAsync(response).ToListAsync();
+
+                var result = events[^1]["result"] as JsonObject ?? throw new Xunit.Sdk.XunitException(events[^1].ToJsonString());
+                Assert.NotEqual(true, (bool?)result["isError"]);
+                var pictures = result["content"]!.AsArray().Where(b => (string?)b!["type"] == "image").Select(b => (string?)b!["data"]).ToArray();
+                Assert.Equal(expected, pictures);
+            }
+        }
+        finally
+        {
+            await solo.DisposeAsync();
+            cleanup.Dispose();
+        }
+    }
+
     [Fact]
     public async Task ACancelEndsTheCallAndStopsThePictureOnBothHosts()
     {

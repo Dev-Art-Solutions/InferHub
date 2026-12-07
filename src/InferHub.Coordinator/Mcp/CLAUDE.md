@@ -164,8 +164,8 @@ says per call whether it listens. *Found live:* a tool that sets a response head
 the stream has started; it checks `Response.HasStarted`, and the result carries `served_by` either way.
 
 **D2 — progress is the tool's own measurement, and a heartbeat only where the tool has none.** `McpToolSettings.Progress` is set
-when the client asked. `generate_image` then submits `/api/images/jobs`, reads the job every 500 ms (`step`, `totalSteps`), fetches
-`/content/{i}` and returns the same blocks — the same queue and metering as `/v1/images/generations`, which is "submit a job and
+when the client asked. `generate_image` then submits `/api/images/jobs`, reads the job every 500 ms (`step`, `totalSteps`), reads
+`/content` (all pictures in one read; `/content/{i}` drops the rest, 56) and returns the same blocks — the same queue and metering as `/v1/images/generations`, which is "submit a job and
 wait" (47 D1), and not bounded by `Images:SyncMaxWaitSeconds`. Without the callback it is 165's one sub-request, byte for byte. A
 tool that reports nothing gets the protocol's heartbeat every `Mcp:ProgressSeconds` / `LocalApi:Mcp:ProgressSeconds` (10; 0 = off):
 `progress` is whole seconds elapsed with no `total` — a measurement, not a guess — and it stops for good at the tool's first own

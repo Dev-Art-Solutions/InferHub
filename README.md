@@ -3491,6 +3491,9 @@ curl -N http://localhost:5080/api/images/jobs/$ID/events -H "Authorization: Bear
 # collect (read-once, in memory, expiring)
 curl -sS http://localhost:5080/api/images/jobs/$ID/content/0 -H "Authorization: Bearer $KEY" -o out.png
 
+# a job with n > 1: every picture in one read, as JSON (data[].b64_json). The first read drops them all (v3.127.1+)
+curl -sS http://localhost:5080/api/images/jobs/$ID/content -H "Authorization: Bearer $KEY"
+
 # or change your mind
 curl -X DELETE http://localhost:5080/api/images/jobs/$ID -H "Authorization: Bearer $KEY"
 ```

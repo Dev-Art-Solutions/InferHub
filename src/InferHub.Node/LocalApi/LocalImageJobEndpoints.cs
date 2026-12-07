@@ -40,6 +40,7 @@ internal static class LocalImageJobEndpoints
         app.MapGet("/api/images/jobs", List);
         app.MapGet("/api/images/jobs/{id}", Get);
         app.MapGet("/api/images/jobs/{id}/events", WatchAsync);
+        app.MapGet("/api/images/jobs/{id}/content", ContentAll);
         app.MapGet("/api/images/jobs/{id}/content/{index:int}", Content);
         app.MapDelete("/api/images/jobs/{id}", Cancel);
         return app;
@@ -278,6 +279,50 @@ internal static class LocalImageJobEndpoints
             return Results.Bytes(image.Bytes, image.MediaType);
         }
 
+        return Undelivered(jobs, record, id) ?? Error(
+            404,
+            $"image job '{id}' has no image {index}",
+            OpenAiErrorTypes.NotFound,
+            param: "index",
+            code: "image_not_found");
+    }
+
+    /// <summary>
+    /// Every image of a job at once, as JSON, under the same read-once rule as one image. A job
+    /// drops all its pictures on the first read, so a caller that asked for more than one reads them here.
+    /// </summary>
+    private static IResult ContentAll(HttpContext httpContext, LocalImageJobRunner jobs, string id)
+    {
+        if (Find(jobs, id) is not { } record)
+        {
+            return NotFound(id);
+        }
+
+        var images = jobs.Store.TryTakeAll(record.Id, SoloClient);
+        if (images.Count == 0)
+        {
+            return Undelivered(jobs, record, id) ?? Error(
+                404,
+                $"image job '{id}' has no images",
+                OpenAiErrorTypes.NotFound,
+                code: "image_not_found");
+        }
+
+        return Results.Json(new
+        {
+            data = images.Select((image, index) => new
+            {
+                index,
+                media_type = image.MediaType,
+                projection = ImageProjections.Normalise(image.Projection),
+                b64_json = Convert.ToBase64String(image.Bytes)
+            })
+        });
+    }
+
+    /// <summary>Why a job has nothing to hand over; null when the job itself is fine.</summary>
+    private static IResult? Undelivered(LocalImageJobRunner jobs, ImageJobRecord record, string id)
+    {
         if (record.State == ImageJobStates.Expired)
         {
             return Error(
@@ -302,12 +347,7 @@ internal static class LocalImageJobEndpoints
                 code: "job_not_ready");
         }
 
-        return Error(
-            404,
-            $"image job '{id}' has no image {index}",
-            OpenAiErrorTypes.NotFound,
-            param: "index",
-            code: "image_not_found");
+        return null;
     }
 
     private static IResult Cancel(LocalImageJobRunner jobs, string id)
