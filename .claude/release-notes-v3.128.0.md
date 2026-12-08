@@ -68,3 +68,15 @@ Tests: `EmbedAdmissionTests` and one new `BatchTests` case (Coordinator). Full s
   shared with other work. Covered by `HoldersThatCannotAnswerNowAreA503NamingWhyNotA404` only.
 - **A background embed held by priority classes, live.** Covered by `ABackgroundEmbedDoesNotTakeTheLastFreePlace` only.
 - **A cluster.** A member's limits are counted per member, as they are for chat.
+
+## Checked on the published images
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.128.0` and `inferhub-node:3.128.0` (revision `50752be`): `/app` was
+taken from both images and run on this box, not in containers, over the same Ollama. The same 14 checks passed.
+
+The same script against the published `3.127.1` coordinator passed 6 of 14. The limited client got its vectors on all
+three routes, the third embed of `RequestsPerMinute=2` and the embed after a spent budget were answered `200`, and the
+limited client's batch completed both lines.
+
+In the full-fleet check the small chat model sometimes ends its story early. The check asks again until the chat lasts
+longer than the queue's bound; the `503` came on the second attempt.
