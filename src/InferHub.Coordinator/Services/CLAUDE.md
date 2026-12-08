@@ -449,7 +449,7 @@ User-picked from five candidates: batches in OpenAI's shape, so `client.batches.
 **D1, load-bearing — a line is the blocking request `InferenceCore` already runs, sent by the hub on its submitter's behalf.** Chat and
 completions lines go through `InferenceCore.DispatchAsync` (`stream: false`) with the create call's `ClientContext` and steer, so admission,
 the client's limits, routing, the queues, the slot wait, organisations (entered again in the run, 130), providers and metering are the
-route's own (21 D3); an embeddings line goes through `IEmbeddingDispatcher` as `/v1/embeddings` does — which takes no admission (named in 154),
+route's own (21 D3); an embeddings line goes through `IEmbeddingDispatcher` as `/v1/embeddings` does — admitted since 167 (D1 there),
 and is metered to the submitter through `EmbeddingAttribution`, because the funnel's `IHttpContextAccessor` has no request in a batch and
 would have metered it as `anonymous`. A line runs on `Batches:LineDeadlineSeconds` (3600) through `DispatchDeadlineScope`, not on the 300 s a
 caller at a socket gets (89 D3's naming: the expiry says that key). **Considered and rejected: a batch as N text jobs** — a client's
@@ -552,3 +552,49 @@ not, an interrupted batch failed with its answers in order and nothing dispatche
 cancelled, the window on load, a delete unlinks, the validator, the scrape), `PostgresBatchArchiveTests` (gated — own rows on load, one
 winner, never beats a finish, another member's registry serves, ends and waits, `AMemberThatLosesTheClaimWritesNothingSoTheOwnersFilesStand` —
 red with the files written before the claim — and no column a body could occupy).
+
+### Phase 167 (an embedding takes the door a chat takes: the client's limits, the wait for a full fleet, a second node)
+
+Until v3.128 `/api/embed`, `/api/embeddings`, `/v1/embeddings` and a batch's embeddings line called `IEmbeddingDispatcher` and nothing
+else: no `AdmissionControl` (a client limited to one model embedded with any other; a spent `TokensPerDay` refused nothing, though the
+meter had counted every token), one `Route` and one send (a fleet at its declared cap got the embed anyway; a node leaving was a 502
+with another holder idle), and a model whose only holder had a dead backend was the 404 that 69 D3 removed for chat. Named in 154 and
+161. Code: `Endpoints/EmbedEdge.cs`, `Services/EmbeddingDispatcher.cs`.
+
+**D1, load-bearing — admission is at the edge, once per request somebody sent; the dispatcher admits nothing.** `EmbedEdge.RunAsync` is
+the door: the trail's model (125), the class (126), `AdmissionControl.TryAdmit`, the lease held for the dispatch, and one `Outcome` for
+every ending, which each caller words in its dialect — the three routes, a batch line (with the create call's `ClientContext`, 161 D1)
+and the MCP `embed` tool. The dispatcher is also what retrieval calls for a chat's query *inside* a request `InferenceCore` already
+admitted; admitting there would count that request twice, and with `MaxConcurrent: 1` it would refuse itself. **Considered and
+rejected: an "already admitted" mark on the flow** — a second thing to keep true on every path in. **Not admitted, named:** ingestion's
+chunk batches and `/api/vector`'s text upsert and query — scoped by collection (31), still open to any embedding model.
+
+**D2 — the wait and the second node are the dispatcher's, so every embed gets them.** Every holder at its declared `MaxConcurrency` →
+`RequestQueue.WaitForCapacityAsync` (25 D5: `Queue:MaxWaitSeconds`, `MaxDepth`), then `EmbeddingUnavailableException` — a 503 +
+`Retry-After` at the edge. It is an `InvalidOperationException` on purpose: `IngestionPipeline` already sends a failed batch again and
+`RetrievalPipeline` already has a failure path, and neither should learn a new type from the coordinator (rule 2). `/api/vector` and
+the documents route answer it as 503 rather than their 400. No slot wait (110): an embed is short, and Ollama serves it beside a chat.
+
+**D3 — an embed whose node left is sent again, once, to another holder.** It keeps nothing on its node and the caller has received
+nothing; a new job id, the chat's failover counters (`RecordFailoverAttempted`/`Succeeded`). The dispatcher also calls
+`Metrics.RecordModelServed` now — it never had, so a model used only for embeddings looked idle to 78's scale-in.
+
+**D4 — the class rides the flow with the client.** `EmbeddingAttribution` (161) carries `(Client, Priority)`; the edge enters it from
+`ClientContext.PriorityClass`, a batch run from its line context. With `Priority:Enabled` a background embed is held by
+`PriorityGate.HoldBackgroundAsync` as a background chat is (126 D3) and waits behind a higher class in the queue (126 D4). An embed the
+hub makes for itself with no class on the flow is `normal`.
+
+**D5 — outside the allowlist and "nobody holds it" are one 404, in these routes' sentence.** 25 D4's byte-identical rule: the edge
+answers an allowlist refusal with `NoEmbeddingNodeException`'s own message, not admission's `model 'x' not found`, which on these routes
+would tell the two apart. `HoldersThatCannotAnswerNowAreA503NamingWhyNotA404`: when `Route` finds nobody and the registry holds the
+model only on nodes that cannot take it (unhealthy 69, over a cap 82, paused 116), the answer is `InferenceCore.WhyNoHolderServes`' 503.
+A model that is held and declares no `embed` stays a 404 — it never becomes servable by waiting.
+
+**Not done, named:** a solo node's `/api/embed` (no clients with limits there); a provider arm for embeddings (65 D5 stands); `429`
+from the per-minute token window counts an embed's tokens after it ran, as a chat's (25 D4).
+
+Tests: `EmbedAdmissionTests` (Coordinator — the three routes refuse outside the allowlist with the bytes of a model nobody holds and
+send nothing, a rate limit's second embed is a 429 with `Retry-After`, a spent budget a 402 in OpenAI's envelope, the lease given back
+after an answer and after a failure, a full fleet waited out and a bound that ends in the 503, a node that left and a second that
+answered, no second node, a background embed that leaves the last place, an embed counted as its model served), `BatchTests`
+(`AnEmbeddingLineOutsideItsSubmittersAllowlistIsA404AndIsNeverSent`).

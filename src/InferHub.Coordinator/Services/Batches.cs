@@ -1108,7 +1108,7 @@ public sealed class BatchRegistry
         context = LineContext(context, settings);
 
         using var inOrganisation = OrganisationScope.Enter(organisation);
-        using var attributed = EmbeddingAttribution.Enter(context.Client);
+        using var attributed = EmbeddingAttribution.Enter(context.Client, context.Priority is null ? null : context.PriorityClass);
         batch.Start(Now);
         Save(batch);
 
@@ -1223,7 +1223,7 @@ public sealed class BatchRegistry
         {
             if (endpoint == BatchVocabulary.Embeddings)
             {
-                return await EmbedAsync(body, token);
+                return await EmbedAsync(body, context, token);
             }
 
             var chat = endpoint == BatchVocabulary.ChatCompletions;
@@ -1291,30 +1291,32 @@ public sealed class BatchRegistry
         }
     }
 
-    private async Task<(int Status, JsonNode? Body, int? RetryAfter)> EmbedAsync(string body, CancellationToken token)
+    private async Task<(int Status, JsonNode? Body, int? RetryAfter)> EmbedAsync(string body, InferenceCore.ClientContext context, CancellationToken token)
     {
         var request = JsonSerializer.Deserialize<OpenAiEmbeddingsRequest>(body, OpenAiJson)!;
         var ollamaJson = RequestTranslator.ToOllamaEmbed(request);
         var base64 = string.Equals(request.EncodingFormat, "base64", StringComparison.OrdinalIgnoreCase);
 
-        try
-        {
-            var responseJson = await embeddings.DispatchEmbedAsync(ollamaJson, request.Model, token);
-            var ollama = JsonSerializer.Deserialize<EmbedResponse>(responseJson, OpenAiJson);
+        // Phase 167: a line takes the door /v1/embeddings takes — its submitter's limits, the wait for a full fleet. A
+        // 429 or a 503 is waited out by the line (161 D2); a 402 or a 404 is its answer.
+        var outcome = await EmbedEdge.RunAsync(context, nodes, ollamaJson, request.Model, embeddings, logger, token);
 
-            return ollama is null || ollama.Embeddings.Count == 0
-                ? (502, ErrorEnvelope(502, "embed response had no vectors"), null)
-                : (200, JsonSerializer.SerializeToNode(ResponseTranslator.ToEmbeddings(ollama, request.Model!, base64), OpenAiJson), null);
-        }
-        catch (NoEmbeddingNodeException ex)
+        if (!outcome.Answered)
         {
-            return (404, JsonSerializer.SerializeToNode(
-                OpenAiErrorEnvelope.Create(ex.Message, OpenAiErrorTypes.NotFound, "model_not_found", "model"), OpenAiJson), null);
+            return outcome.Ending switch
+            {
+                EmbedEdge.Ending.NoModel => (404, JsonSerializer.SerializeToNode(
+                    OpenAiErrorEnvelope.Create(outcome.Message!, OpenAiErrorTypes.NotFound, "model_not_found", "model"), OpenAiJson), null),
+                EmbedEdge.Ending.Failed => (502, ErrorEnvelope(502, outcome.Message!), null),
+                _ => (outcome.Status, ErrorEnvelope(outcome.Status, outcome.Message!), outcome.RetryAfterSeconds)
+            };
         }
-        catch (InvalidOperationException ex)
-        {
-            return (502, ErrorEnvelope(502, ex.Message), null);
-        }
+
+        var ollama = JsonSerializer.Deserialize<EmbedResponse>(outcome.ResponseJson!, OpenAiJson);
+
+        return ollama is null || ollama.Embeddings.Count == 0
+            ? (502, ErrorEnvelope(502, "embed response had no vectors"), null)
+            : (200, JsonSerializer.SerializeToNode(ResponseTranslator.ToEmbeddings(ollama, request.Model!, base64), OpenAiJson), null);
     }
 
     private static JsonNode? ErrorEnvelope(int status, string message)

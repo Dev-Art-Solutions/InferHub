@@ -255,46 +255,29 @@ public static class OpenAiEndpoints
         // common one rather than the exotic one.
         var base64 = string.Equals(request.EncodingFormat, "base64", StringComparison.OrdinalIgnoreCase);
 
-        try
-        {
-            var responseJson = await embeddings.DispatchEmbedAsync(ollamaJson, request.Model, cancellationToken);
-            var ollama = JsonSerializer.Deserialize<EmbedResponse>(responseJson, JsonOptions);
+        var outcome = await EmbedEdge.RunAsync(httpContext, ollamaJson, request.Model, embeddings, logger, cancellationToken);
 
-            if (ollama is null || ollama.Embeddings.Count == 0)
-            {
-                return Error(new OpenAiRequestException(
-                    "embed response had no vectors",
-                    StatusCodes.Status502BadGateway,
-                    OpenAiErrorTypes.ApiError));
-            }
+        if (!outcome.Answered)
+        {
+            // Phase 167: the limits and the fleet's "not now" in the envelope a chat's take (DispatchError); the rest as before.
+            return outcome.Ending is EmbedEdge.Ending.Failed
+                ? Error(new OpenAiRequestException(outcome.Message!))
+                : DispatchError(httpContext, InferenceCore.DispatchOutcome.Failure(outcome.Status, outcome.Message!, outcome.RetryAfterSeconds));
+        }
 
-            return Results.Json(
-                ResponseTranslator.ToEmbeddings(ollama, request.Model!, base64),
-                JsonOptions);
-        }
-        catch (NoEmbeddingNodeException ex)
+        var ollama = JsonSerializer.Deserialize<EmbedResponse>(outcome.ResponseJson!, JsonOptions);
+
+        if (ollama is null || ollama.Embeddings.Count == 0)
         {
-            logger.LogWarning(ex, "No embedding node available for model {Model}", ex.Model);
             return Error(new OpenAiRequestException(
-                ex.Message,
-                StatusCodes.Status404NotFound,
-                OpenAiErrorTypes.NotFound,
-                param: "model",
-                code: "model_not_found"));
-        }
-        catch (InvalidOperationException ex)
-        {
-            logger.LogWarning(ex, "OpenAI embeddings request failed");
-            return Error(new OpenAiRequestException(ex.Message));
-        }
-        catch (NodeDisconnectedException ex)
-        {
-            logger.LogWarning(ex, "Embedding node disconnected mid-flight");
-            return Error(new OpenAiRequestException(
-                ex.Message,
+                "embed response had no vectors",
                 StatusCodes.Status502BadGateway,
                 OpenAiErrorTypes.ApiError));
         }
+
+        return Results.Json(
+            ResponseTranslator.ToEmbeddings(ollama, request.Model!, base64),
+            JsonOptions);
     }
 
     private static IResult HandleListModels(INodeRegistry registry, IServiceProvider services, Metrics metrics)

@@ -2168,7 +2168,8 @@ Priority__BackgroundMaxWaitSeconds=600       # how long it waits before a 503
   requests), `/metrics` has `inferhub_priority_*{class=…}`, and the [audit trail](#an-audit-trail-v385)
   gains `priority`. All only while it is on.
 - **What it does not do.** It never stops a running job to make room. It covers chat and generate
-  (`/api/chat`, `/api/generate`, `/v1/chat/completions`, `/v1/completions`), not embeddings,
+  (`/api/chat`, `/api/generate`, `/v1/chat/completions`, `/v1/completions`) and, since v3.128,
+  embeddings (`/api/embed`, `/api/embeddings`, `/v1/embeddings`, a batch's embeddings lines) — not
   tools, audio, images or video. A node that declares neither a concurrency cap nor slots has no
   count the hub can reserve from, so nothing is held for it.
 
@@ -5545,6 +5546,20 @@ What happens at the boundary, per status code:
 
 On `/v1` the rejections use the OpenAI error envelope (`rate_limit_error` /
 `insufficient_quota`), so SDK retry logic does the right thing out of the box.
+
+**Embeddings take the same door (v3.128+).** `/api/embed`, `/api/embeddings`, `/v1/embeddings`, an embeddings line of a
+[batch](#a-file-of-requests-in-a-file-of-answers-out-v3122) and the MCP `embed` tool are checked against the same
+limits, with the same four answers. Before v3.128 they were checked against none: a client limited to `["llama3"]` could
+embed with any model on the fleet, and a spent `TokensPerDay` refused nothing. **If a client embeds directly, its
+`AllowedModels` must name the embedding model** — as the example above does. Three more things an embed now gets:
+
+- It waits for a full fleet (`Queue:MaxWaitSeconds`) instead of going to a node past its declared cap.
+- When its node leaves, it is sent once more to another node that holds the model.
+- A model whose only holders cannot answer now (a dead backend, a paused node) is a `503` naming why, not a `404`.
+
+The embeddings the hub makes for you inside another request are not checked a second time: the query of a chat with
+[inline retrieval](#retrieval-augmented-inference) belongs to that chat. Document ingestion and `/api/vector` text upserts are scoped by
+collection and are not checked against `AllowedModels`.
 
 **Usage accounting.** Every completed request is metered per client and per model — requests,
 prompt tokens, completion tokens, and whether it was served by [cloud burst](#cloud-burst-v24)

@@ -164,6 +164,25 @@ public class BatchTests
     }
 
     [Fact]
+    public async Task AnEmbeddingLineOutsideItsSubmittersAllowlistIsA404AndIsNeverSent()
+    {
+        // Phase 167: a line takes the door /v1/embeddings takes.
+        var harness = new Harness();
+        var client = new ResolvedClient("team-a", new ClientLimits { AllowedModels = ["llama3"] });
+        var file = harness.Batches.Upload(client.Id, "batch", "e.jsonl", File(
+            """{"custom_id":"e1","method":"POST","url":"/v1/embeddings","body":{"model":"nomic","input":"x"}}""")).File!;
+        var (batch, _) = harness.Batches.Create(TestUsage.Context(harness.Registry, client), file.Id, "/v1/embeddings", "24h", null, default);
+
+        await WaitForAsync(() => batch!.IsTerminal);
+
+        Assert.Equal(1, batch!.FailedCount);
+        Assert.Null(harness.Embeddings.AttributedTo);
+        var response = Assert.Single(harness.Lines(batch.ErrorFileId!, client.Id)).GetProperty("response");
+        Assert.Equal(404, response.GetProperty("status_code").GetInt32());
+        Assert.Equal("model_not_found", response.GetProperty("body").GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
     public async Task AnEmbeddingLineIsTheSubmittersUsageNotAnonymous()
     {
         var harness = new Harness();

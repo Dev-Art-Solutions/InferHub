@@ -49,6 +49,11 @@ public static class VectorEndpoints
             {
                 return Error(StatusCodes.Status404NotFound, ex.Message);
             }
+            catch (EmbeddingUnavailableException ex)
+            {
+                // Phase 167: every node serving the embedding model stayed at its cap for the whole wait.
+                return Results.Json(new { error = ex.Message, retryAfterSeconds = ex.RetryAfterSeconds }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
             catch (InvalidOperationException ex)
             {
                 return Error(StatusCodes.Status400BadRequest, ex.Message);
@@ -81,6 +86,11 @@ public static class VectorEndpoints
             catch (NoEmbeddingNodeException ex)
             {
                 return Error(StatusCodes.Status404NotFound, ex.Message);
+            }
+            catch (EmbeddingUnavailableException ex)
+            {
+                // Phase 167: every node serving the embedding model stayed at its cap for the whole wait.
+                return Results.Json(new { error = ex.Message, retryAfterSeconds = ex.RetryAfterSeconds }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
             catch (InvalidOperationException ex)
             {
@@ -116,6 +126,11 @@ public static class VectorEndpoints
             catch (NoEmbeddingNodeException ex)
             {
                 return Error(StatusCodes.Status404NotFound, ex.Message);
+            }
+            catch (EmbeddingUnavailableException ex)
+            {
+                // Phase 167: every node serving the embedding model stayed at its cap for the whole wait.
+                return Results.Json(new { error = ex.Message, retryAfterSeconds = ex.RetryAfterSeconds }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
             catch (InvalidOperationException ex)
             {

@@ -95,8 +95,8 @@ providers' models — inside the caller's organisation scope (begun in the MCP h
 `/api` and `/v1`), minus what the caller's `AllowedModels` hides (the 404 rule, 25), each with its capabilities as the nodes
 declared them (40) and where it runs (`node` · `provider` · `cluster`). `chat` builds an Ollama body (`stream:false`, `num_predict`)
 and calls `InferenceCore.DispatchAsync` with the request's own `ClientContext` — admission, the warm tier, failover, a provider's turn,
-the usage meter and the audit line's model happen there, once. `embed` takes the same admission (the embed routes on `/api` and
-`/v1` take none — named in the notes, unchanged here). A failure inside a tool is a result with `isError`, which the model reads; a
+the usage meter and the audit line's model happen there, once. `embed` takes the same admission (since 167 through the door the
+embed routes on `/api` and `/v1` take — 167 D1 in `src/InferHub.Coordinator/Services/CLAUDE.md`). A failure inside a tool is a result with `isError`, which the model reads; a
 malformed call is a JSON-RPC error. **Rejected: an in-process HTTP call to `/v1/chat/completions`** — a second pass through auth with
 a credential the tool does not hold (an OAuth token is refused there, D4). `/mcp` is on the audit trail (path only — never a form's
 key or a query's state), and a standby refuses it with the other work paths (32).

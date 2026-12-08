@@ -130,6 +130,11 @@ public static class IngestionEndpoints
         {
             return Error(StatusCodes.Status404NotFound, ex.Message);
         }
+        catch (EmbeddingUnavailableException ex)
+        {
+            // Phase 167: every node serving the embedding model stayed at its cap for the whole wait.
+            return Results.Json(new { error = ex.Message, retryAfterSeconds = ex.RetryAfterSeconds }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
         catch (ArgumentException ex)
         {
             return Error(StatusCodes.Status400BadRequest, ex.Message);

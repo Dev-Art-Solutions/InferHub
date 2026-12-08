@@ -67,26 +67,22 @@ public static class InferenceEndpoints
         var logger = loggerFactory.CreateLogger("InferHub.Coordinator.Endpoints.Embed");
         var rawJson = await ReadBodyAsync(httpRequest, cancellationToken);
 
-        try
+        var outcome = await EmbedEdge.RunAsync(httpRequest.HttpContext, rawJson, model: null, embeddings, logger, cancellationToken);
+
+        return outcome.Answered
+            ? Results.Text(outcome.ResponseJson!, "application/json")
+            : EmbedError(httpRequest.HttpContext, outcome);
+    }
+
+    /// <summary>Phase 167: an embed's refusal in Ollama's shape, with the Retry-After a chat's carries.</summary>
+    private static IResult EmbedError(HttpContext httpContext, EmbedEdge.Outcome outcome)
+    {
+        if (outcome.RetryAfterSeconds is { } retryAfter)
         {
-            var responseJson = await embeddings.DispatchEmbedAsync(rawJson, modelOverride: null, cancellationToken);
-            return Results.Text(responseJson, "application/json");
+            httpContext.Response.Headers.RetryAfter = retryAfter.ToString();
         }
-        catch (NoEmbeddingNodeException ex)
-        {
-            logger.LogWarning(ex, "No embedding node available for model {Model}", ex.Model);
-            return Error(StatusCodes.Status404NotFound, ex.Message);
-        }
-        catch (InvalidOperationException ex)
-        {
-            logger.LogWarning(ex, "Embed request failed");
-            return Error(StatusCodes.Status400BadRequest, ex.Message);
-        }
-        catch (NodeDisconnectedException ex)
-        {
-            logger.LogWarning(ex, "Embedding node disconnected mid-flight");
-            return Error(StatusCodes.Status502BadGateway, ex.Message);
-        }
+
+        return Error(outcome.Status, outcome.Message!);
     }
 
     private static async Task<IResult> HandleLegacyEmbeddingsAsync(
@@ -118,34 +114,22 @@ public static class InferenceEndpoints
         };
         var modernJson = JsonSerializer.Serialize(modern, JsonOptions);
 
-        try
-        {
-            var responseJson = await embeddings.DispatchEmbedAsync(modernJson, modelOverride: legacy.Model, cancellationToken);
-            var modernResponse = JsonSerializer.Deserialize<EmbedResponse>(responseJson, JsonOptions);
+        var outcome = await EmbedEdge.RunAsync(httpRequest.HttpContext, modernJson, legacy.Model, embeddings, logger, cancellationToken);
 
-            if (modernResponse is null || modernResponse.Embeddings.Count == 0)
-            {
-                return Error(StatusCodes.Status502BadGateway, "embed response had no vectors");
-            }
+        if (!outcome.Answered)
+        {
+            return EmbedError(httpRequest.HttpContext, outcome);
+        }
 
-            var legacyResponse = new EmbeddingsResponse { Embedding = modernResponse.Embeddings[0] };
-            return Results.Json(legacyResponse, JsonOptions);
-        }
-        catch (NoEmbeddingNodeException ex)
+        var modernResponse = JsonSerializer.Deserialize<EmbedResponse>(outcome.ResponseJson!, JsonOptions);
+
+        if (modernResponse is null || modernResponse.Embeddings.Count == 0)
         {
-            logger.LogWarning(ex, "No embedding node available for model {Model}", ex.Model);
-            return Error(StatusCodes.Status404NotFound, ex.Message);
+            return Error(StatusCodes.Status502BadGateway, "embed response had no vectors");
         }
-        catch (InvalidOperationException ex)
-        {
-            logger.LogWarning(ex, "Legacy embeddings request failed");
-            return Error(StatusCodes.Status400BadRequest, ex.Message);
-        }
-        catch (NodeDisconnectedException ex)
-        {
-            logger.LogWarning(ex, "Embedding node disconnected mid-flight");
-            return Error(StatusCodes.Status502BadGateway, ex.Message);
-        }
+
+        var legacyResponse = new EmbeddingsResponse { Embedding = modernResponse.Embeddings[0] };
+        return Results.Json(legacyResponse, JsonOptions);
     }
 
     private static async Task<IResult> HandleGenerateAsync(

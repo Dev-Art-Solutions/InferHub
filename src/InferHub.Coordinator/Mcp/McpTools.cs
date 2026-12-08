@@ -368,42 +368,34 @@ public sealed class McpTools(ILogger<McpTools> logger)
             return Fail("model and input are required");
         }
 
-        // The same admission /api/chat takes: an allowlist hides the model, a budget or a rate refuses. (The embed routes on
-        // /api and /v1 take none — named in the release notes, not changed by this phase.)
-        var client = InferenceCore.ClientContext.From(context);
-        var admission = client.Admission.TryAdmit(client.Client, model);
-        if (!admission.Allowed)
-        {
-            return Fail($"{admission.Status}: {admission.Message}");
-        }
-
-        using var lease = admission.Lease;
+        // Phase 167: the door every embed route takes — admission, the wait for a full fleet, the trail.
         var body = new JsonObject { ["model"] = model, ["input"] = input.DeepClone() }.ToJsonString();
+        var outcome = await EmbedEdge.RunAsync(
+            context,
+            body,
+            model,
+            context.RequestServices.GetRequiredService<IEmbeddingDispatcher>(),
+            context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("InferHub.Coordinator.Mcp.Embed"),
+            cancellationToken);
 
-        try
+        if (!outcome.Answered)
         {
-            var responseJson = await context.RequestServices.GetRequiredService<IEmbeddingDispatcher>()
-                .DispatchEmbedAsync(body, modelOverride: null, cancellationToken);
-            var response = JsonNode.Parse(responseJson) as JsonObject ?? new JsonObject();
-            var vectors = response["embeddings"] as JsonArray ?? new JsonArray();
-            var dimensions = vectors.FirstOrDefault() is JsonArray first ? first.Count : 0;
+            return Fail(outcome.Ending is EmbedEdge.Ending.Refused or EmbedEdge.Ending.NoModel or EmbedEdge.Ending.Unavailable
+                ? $"{outcome.Status}: {outcome.Message}"
+                : outcome.Message!);
+        }
 
-            var structured = new JsonObject
-            {
-                ["model"] = model,
-                ["dimensions"] = dimensions,
-                ["embeddings"] = vectors.DeepClone()
-            };
-            return Ok(structured.ToJsonString(), structured);
-        }
-        catch (NoEmbeddingNodeException ex)
+        var response = JsonNode.Parse(outcome.ResponseJson!) as JsonObject ?? new JsonObject();
+        var vectors = response["embeddings"] as JsonArray ?? new JsonArray();
+        var dimensions = vectors.FirstOrDefault() is JsonArray first ? first.Count : 0;
+
+        var structured = new JsonObject
         {
-            return Fail("404: " + ex.Message);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or NodeDisconnectedException or TimeoutException)
-        {
-            return Fail(ex.Message);
-        }
+            ["model"] = model,
+            ["dimensions"] = dimensions,
+            ["embeddings"] = vectors.DeepClone()
+        };
+        return Ok(structured.ToJsonString(), structured);
     }
 
     private static JsonObject FleetStatus(HttpContext context)
