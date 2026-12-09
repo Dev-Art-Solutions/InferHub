@@ -1,6 +1,6 @@
 slug: inferhub-3-128-an-embedding-takes-the-door-a-chat-takes
 title: InferHub 3.128: the limits you set for a client now hold for embeddings too
-id: NOT POSTED — the blog connector needed authorization in this session (2026-12-08)
+id: 6b17752dfe62aa1cc207222f (posted 2026-12-08, EN visible)
 
 <p>InferHub lets you give each client of your fleet its own key and its own limits: which models it may use, how many requests a minute, how many tokens a day. Those limits have been checked for chat since version 2.7. They were never checked for embeddings, the requests that turn text into vectors for search.</p>
 

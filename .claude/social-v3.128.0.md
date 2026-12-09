@@ -1,6 +1,6 @@
 # v3.128.0 — social copy
 
-Blog: https://blog.devart.solutions/blog/inferhub-3-128-an-embedding-takes-the-door-a-chat-takes (not posted yet — see .claude/blog-v3.128.0.md)
+Blog: https://blog.devart.solutions/blog/inferhub-3-128-an-embedding-takes-the-door-a-chat-takes
 
 ## Facebook
 

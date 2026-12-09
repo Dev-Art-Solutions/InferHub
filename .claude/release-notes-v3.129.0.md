@@ -90,3 +90,10 @@ full run and passed alone; it does not touch this change.
   on; `ANTHROPIC_DEFAULT_HAIKU_MODEL` names a model of yours instead. Not tried with it set.
 - Only the Python SDK was used. The TypeScript SDK, and backends other than Ollama, were not run.
 - A cloud provider answering a `/v1/messages` request was not run live.
+
+## Checked on the published images
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.129.0` and `inferhub-node:3.129.0`, both labelled with revision
+`0e960e1`, the tag's commit. Their `/app` was pulled from the registry and run natively: the binaries, not the
+containers, so the images' OS layers were not exercised. A coordinator with one meshed node and a solo node, the same
+Ollama, the same 37 checks with the Anthropic SDK: 37 of 37.
