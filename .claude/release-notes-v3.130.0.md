@@ -70,3 +70,12 @@ Tests: 3 307 passed, 83 skipped.
 - **On a solo node an unknown model is a `502`**, as in its other dialects; on a coordinator it is a `404`.
 - Only the Python SDK and Codex were used. Backends other than Ollama, and a cloud provider answering a
   `/v1/responses` request, were not run live.
+
+## Checked on the published images
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.130.0` and `inferhub-node:3.130.0`, both labelled with revision
+`ce094a0`, the tag's commit. Their `/app` was pulled from the registry and run natively: the binaries, not the
+containers, so the images' OS layers were not exercised. A coordinator with one meshed node and a solo node on the
+same Ollama, with the OpenAI SDK and the check script grown to 25 checks: the solo node 25 of 25; the coordinator 24
+of 25 on its first run and 25 of 25 on the three after. The first run's failure was not captured, so which check it
+was is not known.
