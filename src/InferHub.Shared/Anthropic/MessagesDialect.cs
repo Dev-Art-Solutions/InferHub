@@ -227,7 +227,8 @@ public static class MessagesTranslator
 
     internal readonly record struct ToolCall(string Id, string Name, string InputJson);
 
-    internal static IReadOnlyList<ToolCall> ToolCalls(ChatMessage? message)
+    /// <param name="mintPrefix">Phase 169: the prefix of an id minted for a call the backend gave none — each dialect has its own.</param>
+    internal static IReadOnlyList<ToolCall> ToolCalls(ChatMessage? message, string mintPrefix = "toolu_")
     {
         if (message?.AdditionalProperties is not { } extras
             || !extras.TryGetValue("tool_calls", out var toolCalls)
@@ -248,7 +249,7 @@ public static class MessagesTranslator
             }
 
             // Ollama mints an id on newer versions and none on older ones; the id only has to pair a result to its call.
-            var id = Text(call, "id") is { Length: > 0 } given ? given : "toolu_" + Guid.NewGuid().ToString("N")[..24];
+            var id = Text(call, "id") is { Length: > 0 } given ? given : mintPrefix + Guid.NewGuid().ToString("N")[..24];
 
             calls.Add(new ToolCall(id, Text(function, "name") ?? string.Empty, InputJson(function)));
         }

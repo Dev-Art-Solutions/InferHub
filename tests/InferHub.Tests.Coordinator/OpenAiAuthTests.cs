@@ -36,6 +36,10 @@ public class OpenAiAuthTests
     // Phase 168: a third dialect under the prefix the first one guarded — checked, not assumed.
     [InlineData("/v1/messages")]
     [InlineData("/v1/messages/count_tokens")]
+    // Phase 169: OpenAI's newer surface, and the routes that only refuse — a refusal behind the key, like the rest.
+    [InlineData("/v1/responses")]
+    [InlineData("/v1/responses/input_tokens")]
+    [InlineData("/v1/responses/resp_abc")]
     public async Task OpenAiRoutesRejectMissingToken(string path)
     {
         var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);

@@ -94,6 +94,7 @@ longer pays for the Qdrant connector's UUID mapping and the cluster lease's spli
 | `src/InferHub.Shared/CloudMedia/`, `src/InferHub.Coordinator/Services/MediaProviders.cs`, `src/InferHub.Node/Tools/CloudMediaRuntime.cs` | `src/InferHub.Shared/CloudMedia/CLAUDE.md` | pictures, voices and transcripts from OpenAI and Google with an API key, and video from Google (Veo, Omni): the shared client, the hub's `Media` map and policy, the node's `CloudMedia` section · phases 104, 105 |
 | `src/InferHub.Shared/Quota/`, `src/InferHub.Coordinator/Services/CoordinatorQuota.cs`, `src/InferHub.Node/Quota/` | `src/InferHub.Shared/Quota/CLAUDE.md` | provider limits: a ChatGPT plan's five-hour and weekly windows, rate limits, spend against a budget, on the hub and on every node · phase 106 |
 | `src/InferHub.Coordinator/` | `src/InferHub.Coordinator/CLAUDE.md` | endpoints, routing, admission, cluster, the console, the cloud providers; Anthropic's Messages API answered at `/v1/messages`, on a solo node too · phases 21–23, 25, 26, 30, 32, 45, 51, 57, 59–65, 69, 70, 168 |
+| `src/InferHub.Coordinator/OpenAi/`, `src/InferHub.Shared/OpenAi/ResponsesDialect.cs`, `src/InferHub.Node/LocalApi/LocalResponsesEndpoints.cs` | `src/InferHub.Coordinator/OpenAi/CLAUDE.md` | OpenAI's Responses API answered at `/v1/responses`, on a solo node too — input items, typed stream events, reasoning items, namespaces of functions; nothing kept, so nothing chained; hosted tools withheld and named · phase 169 |
 | `src/InferHub.Coordinator/Vector/` | `src/InferHub.Coordinator/Vector/CLAUDE.md` | the three vector providers, replication and healing, collection ownership, cross-provider migration, federated retrieval · phases 31, 35, 44, 75 (split out in phase 62) |
 | `src/InferHub.Coordinator/Observability/` | `src/InferHub.Coordinator/Observability/CLAUDE.md` | `/metrics`, the `Metrics` registry, the OTLP push exporter · phases 28, 66, 81 (split out in phase 81) |
 | `src/InferHub.Coordinator/Cluster/` | `src/InferHub.Coordinator/Cluster/CLAUDE.md` | the multi-coordinator lease, the split-brain fence, the standby's refusal set, the node identity record shared across the cluster, failback to a preferred hub, active-active members that pass on what their nodes cannot serve; a text job found on any member and kept in the cluster's Postgres · phases 32, 131, 132, 160 (split out in phase 69) |
@@ -384,8 +385,7 @@ pattern for any new key-checking middleware. The loopback exemption is shared (o
 
 ## Phase plans & release cadence
 
-Each phase is one mini-release: implement, keep the phase's **test slice** green, bump `<Version>`,
-tag, release notes in `.claude/`, then the rest of the checklist in `plan/CLAUDE.md` — README, the
+Each phase is one mini-release: implement, keep the phase's **test slice** green, bump `<Version>`, tag, release notes in `.claude/`, then the rest of the checklist in `plan/CLAUDE.md` — README, the
 static site, the blog post, FB and X, every phase without exception. Any test run that used Docker removes what it made (`tests/CLAUDE.md`).
 
 `plan/00-overview.md` indexes every phase; a brief is `plan/phase-NN-*.md` and is written **the day

@@ -718,6 +718,7 @@ vision and both dialects work here without being reimplemented.
 | `POST /v1/chat/completions`, `/v1/completions` | ✅ | Blocking and streaming (SSE). |
 | `POST /v1/embeddings`, `GET /v1/models` | ✅ | |
 | `POST /v1/messages` | ✅ | Anthropic's Messages API (v3.129+), blocking and streaming. `x-api-key` or Bearer. |
+| `POST /v1/responses` | ✅ | OpenAI's Responses API (v3.130+), blocking and streaming. Nothing kept: `store: false`. |
 | `GET /health` | ✅ | Open and unauthenticated, like the hub's. Reports `mode: "solo"`. |
 | `GET /api/status` | ⚠️ | A **smaller, different** document with a `mode` discriminator — one node, its models, its in-flight count. No fleet metrics. |
 | `X-InferHub-Retrieve` header | ⚙️ | **501** unless you turn on [retrieval](#retrieval-on-a-standalone-node-v36) (v3.6+). |
@@ -4331,6 +4332,76 @@ What is not there, and says so:
 **Also in v3.129, for every dialect:** the node's Ollama client is OllamaClient 2.2.0. With 2.0.1 an answer cut by
 its token limit reached the client as one that finished — `finish_reason: "stop"` on `/v1/chat/completions` where
 Ollama had said `length`.
+
+## OpenAI's Responses API (v3.130)
+
+The coordinator also answers `POST /v1/responses`, the newer of OpenAI's two chat APIs. Anything that speaks
+it — the OpenAI SDKs' `responses.create`, Codex CLI, an agent framework on the Responses API — needs a base URL
+ending in `/v1` and a model name your nodes hold.
+
+| Endpoint | Notes |
+|---|---|
+| `POST /v1/responses` | Blocking and streaming (the API's typed SSE events). Maps to the `chat` job kind. |
+| `POST /v1/responses/input_tokens` | **501.** No tokenizer here; the counts of a request are in the `usage` of its response. |
+| `GET`/`DELETE /v1/responses/{id}`, `…/input_items`, `…/cancel` | **404.** Nothing is kept, so there is nothing to fetch. |
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://hub.example:5080/v1", api_key="your-inferhub-key")
+
+response = client.responses.create(
+    model="qwen3.8",
+    instructions="Answer in one sentence.",
+    input="Why is the sky blue?",
+)
+print(response.output_text)
+```
+
+Codex CLI, pointed at a fleet, in `~/.codex/config.toml` (with the key in `INFERHUB_KEY`):
+
+```toml
+model = "qwen3.8"
+model_provider = "inferhub"
+
+[model_providers.inferhub]
+name = "InferHub"
+base_url = "http://hub.example:5080/v1"
+env_key = "INFERHUB_KEY"
+wire_api = "responses"
+```
+
+A request is admitted, routed, queued, failed over and metered exactly as a chat is, with the same client key and
+limits. `X-InferHub-Retrieve`, `X-InferHub-Provider` and `X-InferHub-Conversation` work here too.
+
+What is translated:
+
+- **`input`** as a string or as items: messages (text and base64 images), `function_call` and
+  `function_call_output`. **`instructions`**, **`max_output_tokens`** (an answer cut by it is `status: "incomplete"`
+  with `incomplete_details.reason: "max_output_tokens"`), `temperature`, `top_p`.
+- **Tools.** `function` tools, and `namespace` tools, whose functions the model sees by their own names; a call to one
+  comes back with its `namespace`. `tool_choice` is passed on.
+- **Streams**: `response.created`, `response.in_progress`, the output items with their deltas, then
+  `response.completed`, `response.incomplete` or, when it fails after the first byte, `response.failed`. Every event
+  has its `sequence_number`. There is no `[DONE]`; this API has none.
+- **Thinking.** A model's reasoning comes back as a `reasoning` item of `reasoning_text`.
+  `reasoning.effort` switches nothing on.
+- **Structured output.** `text.format` with a JSON schema, or `json_object`.
+
+What is not there, and says so:
+
+- **Nothing is kept.** Every response says `store: false`. `previous_response_id`, `conversation` and
+  `item_reference` are a 400; send the whole conversation as input items, as Codex does. `background: true` is a 400
+  naming [text jobs](#a-long-answer-as-a-job-you-can-follow-v3103).
+- **Hosted tools** (web search, file search, code interpreter, image generation, remote MCP) run at OpenAI. Offered,
+  they are withheld from the model and named in the `X-InferHub-Tools-Withheld` response header; demanded by
+  `tool_choice`, the request is a 400. Codex offers `web_search` on every request, which is why this is not a refusal.
+- **Tools in the client's own grammar** (`custom`, `local_shell`, `shell`, `apply_patch`, computer use) are a 400:
+  the engine has no field for them.
+- **`tool_choice: "required"`** is not enforced by Ollama.
+
+The requests count in `inferhub_openai_requests_total`. A [solo node](#solo-mode--just-the-node-v35) answers the same
+routes.
 
 ## colibri — a model bigger than your RAM (v3.58)
 

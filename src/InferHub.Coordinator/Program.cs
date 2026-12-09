@@ -510,6 +510,7 @@ app.MapInferenceEndpoints();
 app.MapJobEndpoints();
 app.MapOpenAiEndpoints();
 app.MapMessagesEndpoints();
+app.MapResponsesEndpoints();
 app.MapBatchEndpoints();
 app.MapToolEndpoints();
 

@@ -1074,6 +1074,8 @@ apart by the header every Anthropic SDK sends. `tool_choice` is passed on (`any`
 > ids, and `OllamaBackend` re-serializes them — so `finish_reason: length` had never reached a client of an Ollama node, in any
 > dialect. The node is on **2.2.0** now. On a solo node an unknown model is the engine's failure, a 502, as in its other dialects.
 
+> **Phase 169 (OpenAI's Responses API answered at `/v1/responses`, shaped after 168)** is in `src/InferHub.Coordinator/OpenAi/CLAUDE.md`: this file was at 1086.
+
 ### Phases 86, 89 and 110 moved out in phase 110
 
 **Phase 86's hub half (the warm tier), 89 (dispatch deadlines) and 110 (the slot wait) are in

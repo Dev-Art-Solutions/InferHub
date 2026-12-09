@@ -470,7 +470,7 @@ public static class OpenAiEndpoints
         }
     }
 
-    private static IResult DispatchError(HttpContext httpContext, InferenceCore.DispatchOutcome outcome)
+    internal static IResult DispatchError(HttpContext httpContext, InferenceCore.DispatchOutcome outcome)
     {
         var status = outcome.ErrorStatus!.Value;
         var message = outcome.ErrorMessage!;
@@ -493,7 +493,7 @@ public static class OpenAiEndpoints
         return Error(new OpenAiRequestException(message, status, type, param, code));
     }
 
-    private static IResult Error(OpenAiRequestException ex)
+    internal static IResult Error(OpenAiRequestException ex)
     {
         return Results.Json(
             OpenAiErrorEnvelope.Create(ex.Message, ex.Type, ex.Code, ex.Param),

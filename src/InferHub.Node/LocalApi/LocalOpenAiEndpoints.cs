@@ -385,7 +385,7 @@ internal static class LocalOpenAiEndpoints
     /// The phase-40 capability refusal in this dialect. Same status and same <c>Retry-After</c> as
     /// the Ollama surface's, because it is the same fact about the node.
     /// </summary>
-    private static IResult? CapabilityRefusal(HttpContext httpContext, string capability)
+    internal static IResult? CapabilityRefusal(HttpContext httpContext, string capability)
     {
         // Phase 67, and it is asked first: "this upstream has no such API" is a fact, where
         // "the operator switched it off" is a choice — and only the second one is worth retrying.
@@ -407,14 +407,14 @@ internal static class LocalOpenAiEndpoints
             : null;
     }
 
-    private static IResult Saturated(int retryAfterSeconds, string reason)
+    internal static IResult Saturated(int retryAfterSeconds, string reason)
         => Error(new OpenAiRequestException(
             $"node is {reason}; retry in {retryAfterSeconds}s",
             StatusCodes.Status503ServiceUnavailable,
             OpenAiErrorTypes.ApiError,
             code: "server_busy"));
 
-    private static IResult Error(OpenAiRequestException ex)
+    internal static IResult Error(OpenAiRequestException ex)
         => Results.Json(
             OpenAiErrorEnvelope.Create(ex.Message, ex.Type, ex.Code, ex.Param),
             LocalApiEndpoints.JsonOptions,

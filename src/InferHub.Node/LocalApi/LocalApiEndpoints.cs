@@ -78,6 +78,7 @@ public static class LocalApiEndpoints
         app.MapLocalJobEndpoints();
         app.MapLocalOpenAiEndpoints();
         app.MapLocalMessagesEndpoints();
+        app.MapLocalResponsesEndpoints();
 
         // Phase 41. Mapped unconditionally, like the inference routes: with tools off the runtime
         // is NoToolRuntime and the route answers a 503 naming the capability, which is a better

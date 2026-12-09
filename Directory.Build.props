@@ -4,6 +4,6 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>3.129.0</Version>
+    <Version>3.130.0</Version>
   </PropertyGroup>
 </Project>
