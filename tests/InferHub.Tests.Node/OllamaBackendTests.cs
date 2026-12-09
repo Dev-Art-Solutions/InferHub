@@ -104,6 +104,39 @@ public class OllamaBackendTests
         Assert.Equal("http://ollama.test:11434/api/chat", handler.Requested?.ToString());
     }
 
+    /// <summary>
+    /// Phase 168, found by asking for <c>max_tokens</c> through a real node. The backend reads Ollama's lines into
+    /// OllamaClient's DTOs and writes them out again, and 2.0.1's had no <c>done_reason</c> and no
+    /// <c>thinking</c>: an answer cut by its limit reached every client as one that finished, in every dialect.
+    /// </summary>
+    [Fact]
+    public async Task AStreamedChatKeepsWhyItStoppedAndWhatTheModelThought()
+    {
+        var handler = new LineByLineHandler(
+            """{"model":"llama3","message":{"role":"assistant","content":"","thinking":"Count to two."},"done":false}""",
+            Task.CompletedTask,
+            """{"model":"llama3","message":{"role":"assistant","content":"One, two"},"done":true,"done_reason":"length","prompt_eval_count":9,"eval_count":2}""");
+        var backend = new OllamaBackend(
+            new FakeOllamaHttpClient(new GetModelsResponse { Models = [] }),
+            Options.Create(new OllamaOptions { Endpoint = "http://ollama.test:11434" }),
+            NullLogger<OllamaBackend>.Instance,
+            new SingleClientFactory(handler));
+
+        var chunks = new List<string>();
+
+        await foreach (var chunk in backend.StreamAsync("chat", """{"model":"llama3","messages":[],"stream":true}""", CancellationToken.None))
+        {
+            chunks.Add(chunk);
+        }
+
+        Assert.Equal(2, chunks.Count);
+        Assert.Equal("Count to two.", System.Text.Json.JsonDocument.Parse(chunks[0]).RootElement.GetProperty("message").GetProperty("thinking").GetString());
+
+        var last = System.Text.Json.JsonDocument.Parse(chunks[1]).RootElement;
+        Assert.Equal("length", last.GetProperty("done_reason").GetString());
+        Assert.Equal(9, last.GetProperty("prompt_eval_count").GetInt32());
+    }
+
     private sealed class SingleClientFactory(HttpMessageHandler handler) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
@@ -190,5 +223,11 @@ public class OllamaBackendTests
         public Task<PsResponse> GetRunningModels(CancellationToken cancellationToken) => throw new NotImplementedException();
 
         public Task<EmbedResponse> Embed(EmbedRequest embedRequest, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+        public Task<StatusResponse> GetStatus(CancellationToken cancellationToken) => throw new NotImplementedException();
+
+        public Task<bool> BlobExists(string digest, CancellationToken cancellationToken) => throw new NotImplementedException();
+
+        public Task PushBlob(string digest, Stream content, CancellationToken cancellationToken) => throw new NotImplementedException();
     }
 }

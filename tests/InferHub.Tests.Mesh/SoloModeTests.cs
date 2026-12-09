@@ -148,6 +148,37 @@ public class SoloModeTests
 
     // ---- auth (D4) -------------------------------------------------------------------------
 
+    /// <summary>Phase 168: Anthropic's header carries the same key, and a refusal on its route is in its envelope.</summary>
+    [Fact]
+    public async Task AKeyInAnthropicsHeaderOpensASoloNodeAndAWrongOneIsRefusedInItsEnvelope()
+    {
+        await using var host = await SoloHost.StartAsync(
+            null,
+            "--LocalApi:ApiKeys:0=secret",
+            "--LocalApi:RequireAuthForLoopback=true");
+
+        const string body = """{"model":"llama3","max_tokens":8,"messages":[{"role":"user","content":"Hi!"}]}""";
+
+        async Task<HttpResponseMessage> PostAsync(string key)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/messages")
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+            };
+            request.Headers.Add("x-api-key", key);
+            return await host.Client.SendAsync(request);
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("secret")).StatusCode);
+
+        var refused = await PostAsync("wrong");
+        var error = await refused.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Equal("error", error.GetProperty("type").GetString());
+        Assert.Equal("authentication_error", error.GetProperty("error").GetProperty("type").GetString());
+    }
+
     [Fact]
     public async Task LoopbackNeedsNoKeyByDefault()
     {

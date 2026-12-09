@@ -509,6 +509,7 @@ app.MapMetricsEndpoint(version);
 app.MapInferenceEndpoints();
 app.MapJobEndpoints();
 app.MapOpenAiEndpoints();
+app.MapMessagesEndpoints();
 app.MapBatchEndpoints();
 app.MapToolEndpoints();
 

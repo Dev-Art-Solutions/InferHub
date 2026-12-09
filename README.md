@@ -717,6 +717,7 @@ vision and both dialects work here without being reimplemented.
 | `GET /api/tags`, `/api/version` | ✅ | `/api/tags` honours `Node:Models:Include/Exclude`, the same filter the node reports to a hub. |
 | `POST /v1/chat/completions`, `/v1/completions` | ✅ | Blocking and streaming (SSE). |
 | `POST /v1/embeddings`, `GET /v1/models` | ✅ | |
+| `POST /v1/messages` | ✅ | Anthropic's Messages API (v3.129+), blocking and streaming. `x-api-key` or Bearer. |
 | `GET /health` | ✅ | Open and unauthenticated, like the hub's. Reports `mode: "solo"`. |
 | `GET /api/status` | ⚠️ | A **smaller, different** document with a `mode` discriminator — one node, its models, its in-flight count. No fleet metrics. |
 | `X-InferHub-Retrieve` header | ⚙️ | **501** unless you turn on [retrieval](#retrieval-on-a-standalone-node-v36) (v3.6+). |
@@ -4260,6 +4261,76 @@ accepts.
 
 Errors on `/v1/*` use the OpenAI envelope (`{"error": {"message", "type", "param", "code"}}`),
 because an SDK reads `error.message` and would otherwise surface a useless "unknown error".
+
+## Anthropic-compatible API (v3.129)
+
+The coordinator answers Anthropic's Messages API. Anything that speaks it — the Anthropic SDKs, Claude Code,
+an agent framework with an Anthropic provider — needs a base URL and a model name your nodes hold.
+
+| Endpoint | Notes |
+|---|---|
+| `POST /v1/messages` | Blocking and streaming (Anthropic's named SSE events). Maps to the `chat` job kind. |
+| `GET /v1/models` | Anthropic's list shape when the request carries `anthropic-version`; OpenAI's otherwise. |
+| `POST /v1/messages/count_tokens` | **501.** This server has no tokenizer for the models it serves; the counts of a request are in the `usage` of its answer. |
+
+```python
+import anthropic
+
+client = anthropic.Anthropic(base_url="http://hub.example:5080", api_key="your-inferhub-key")
+
+message = client.messages.create(
+    model="qwen3.8",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Why is the sky blue?"}],
+)
+print(message.content[0].text)
+```
+
+Claude Code, pointed at a fleet:
+
+```bash
+export ANTHROPIC_BASE_URL=http://hub.example:5080
+export ANTHROPIC_AUTH_TOKEN=your-inferhub-key
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.8     # the small model it asks for titles
+claude --model qwen3.8
+```
+
+The key goes in `x-api-key`, as Anthropic's SDKs send it, or in `Authorization: Bearer`. It is the same client
+key, with the same limits: a request is admitted, routed, queued, failed over and metered exactly as a chat is,
+because by the time it leaves the edge it *is* one. `X-InferHub-Retrieve`, `X-InferHub-Provider` and
+`X-InferHub-Conversation` work as they do on the other two dialects.
+
+What is translated:
+
+- **`system`**, as a string or as blocks; **`max_tokens`** (required, as on the real API) becomes the answer's
+  limit, and an answer cut by it says `stop_reason: "max_tokens"`; `temperature`, `top_p`, `top_k`,
+  `stop_sequences`.
+- **Tools.** `tools` with an `input_schema`, `tool_use` blocks in the answer, `tool_result` blocks in the next
+  request. In a stream a call arrives whole: one `tool_use` block and one `input_json_delta`.
+- **Images**, as base64. A remote URL is a 400: the coordinator does not fetch a caller's URLs.
+- **Thinking.** With `thinking: {"type": "enabled"}` or `"adaptive"`, a model's reasoning comes back as
+  `thinking` blocks. Without it the reasoning is dropped. The field never switches a model's thinking on.
+- **Structured output.** `output_config.format` with a JSON schema becomes the model's output format.
+- **Errors**, in Anthropic's envelope with the type its SDKs read: `invalid_request_error`,
+  `authentication_error`, `not_found_error`, `rate_limit_error` (with `Retry-After`), `overloaded_error`,
+  `api_error`. A stream that fails after its first byte ends in an `error` event.
+
+What is not there, and says so:
+
+- **Server tools** (web search, code execution) run at Anthropic. A request naming one is a 400.
+- **`tool_choice`** is passed to the engine. Ollama does not enforce it; `{"type": "none"}` does work, because the
+  tools are withheld.
+- **Prompt caching, batches and files.** `cache_control` is accepted and ignored. For a file of requests use the
+  [Batch API](#a-file-of-requests-in-a-file-of-answers-out-v3122).
+- **A context the model does not have.** Claude Code's own prompt is about 30 000 tokens before your first word.
+  Serve it a model with the context for that.
+
+`inferhub_anthropic_requests_total` on `/metrics` counts the requests that arrived in this dialect. A
+[solo node](#solo-mode--just-the-node-v35) answers the same routes.
+
+**Also in v3.129, for every dialect:** the node's Ollama client is OllamaClient 2.2.0. With 2.0.1 an answer cut by
+its token limit reached the client as one that finished — `finish_reason: "stop"` on `/v1/chat/completions` where
+Ollama had said `length`.
 
 ## colibri — a model bigger than your RAM (v3.58)
 

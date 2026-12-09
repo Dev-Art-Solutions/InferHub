@@ -74,7 +74,9 @@ public sealed class LocalApiAuthMiddleware(
             return;
         }
 
-        var token = ExtractBearerToken(context.Request.Headers.Authorization);
+        // Phase 168: an Anthropic client puts its key in x-api-key; the same key in a second header, as on the hub.
+        var token = ExtractBearerToken(context.Request.Headers.Authorization)
+            ?? (context.Request.Headers[InferHub.Shared.Anthropic.AnthropicErrors.KeyHeader].ToString().Trim() is { Length: > 0 } key ? key : null);
 
         if (token is null)
         {
@@ -138,6 +140,14 @@ public sealed class LocalApiAuthMiddleware(
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         context.Response.Headers.WWWAuthenticate = "Bearer";
+
+        if (context.Request.Path.StartsWithSegments(LocalMessagesEndpoints.Path)
+            || context.Request.Headers.ContainsKey(InferHub.Shared.Anthropic.AnthropicErrors.VersionHeader))
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(InferHub.Shared.Anthropic.AnthropicErrors.Envelope(message, StatusCodes.Status401Unauthorized));
+            return;
+        }
 
         // Each surface rejects in its own dialect — an OpenAI SDK parses error.error.message and
         // will surface a useless "unknown error" against the Ollama envelope. Same as the hub, so a

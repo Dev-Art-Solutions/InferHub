@@ -44,7 +44,9 @@ public sealed class BearerApiKeyMiddleware(
         var remoteIp = context.Connection.RemoteIpAddress;
         var isLoopback = remoteIp is not null && System.Net.IPAddress.IsLoopback(remoteIp);
 
-        var token = ExtractBearerToken(context.Request.Headers.Authorization);
+        // Phase 168: an Anthropic client puts its key in x-api-key. The same key, read from a second header: it opens
+        // nothing a Bearer token did not.
+        var token = ExtractBearerToken(context.Request.Headers.Authorization) ?? ExtractApiKey(context.Request);
 
         if (isLoopback && !settings.RequireAuthForLoopback)
         {
@@ -138,6 +140,14 @@ public sealed class BearerApiKeyMiddleware(
     private static async Task WriteForbiddenAsync(HttpContext context, string message)
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
+
+        if (SpeaksAnthropic(context.Request))
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(InferHub.Shared.Anthropic.AnthropicErrors.Envelope(message, StatusCodes.Status403Forbidden));
+            return;
+        }
+
         if (context.Request.Path.StartsWithSegments(OpenAiPathPrefix))
         {
             await context.Response.WriteAsJsonAsync(new { error = new { message, type = "permission_error", param = (string?)null, code = "forbidden" } });
@@ -152,6 +162,17 @@ public sealed class BearerApiKeyMiddleware(
         return path.StartsWithSegments(OllamaPathPrefix)
             || path.StartsWithSegments(OpenAiPathPrefix);
     }
+
+    private static string? ExtractApiKey(HttpRequest request)
+    {
+        var key = request.Headers[InferHub.Shared.Anthropic.AnthropicErrors.KeyHeader].ToString().Trim();
+        return key.Length == 0 ? null : key;
+    }
+
+    /// <summary>A request in Anthropic's dialect: its route, or the header its SDKs send on every call.</summary>
+    private static bool SpeaksAnthropic(HttpRequest request)
+        => request.Path.StartsWithSegments(Endpoints.MessagesEndpoints.Path)
+           || request.Headers.ContainsKey(InferHub.Shared.Anthropic.AnthropicErrors.VersionHeader);
 
     private static string? ExtractBearerToken(string? authorizationHeader)
     {
@@ -176,6 +197,13 @@ public sealed class BearerApiKeyMiddleware(
 
         // Each surface rejects in its own dialect — an OpenAI SDK parses error.error.message
         // and will surface a useless "unknown error" against the Ollama envelope.
+        if (SpeaksAnthropic(context.Request))
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(InferHub.Shared.Anthropic.AnthropicErrors.Envelope(message, StatusCodes.Status401Unauthorized));
+            return;
+        }
+
         if (context.Request.Path.StartsWithSegments(OpenAiPathPrefix))
         {
             await context.Response.WriteAsJsonAsync(new

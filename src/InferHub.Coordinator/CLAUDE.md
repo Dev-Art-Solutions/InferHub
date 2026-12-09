@@ -1027,6 +1027,53 @@ evicted. `NodeSnapshot`/`StatusEndpoint`/`PrometheusFormatter`/`console.js` each
 field or block, all following 69 D5/D7's own null-is-no-opinion, absence-over-a-manufactured-zero
 rules verbatim — nothing new to argue here.
 
+### Phase 168 (Anthropic's Messages API, answered) — load-bearing; the third client-facing dialect
+
+Files: `src/InferHub.Shared/Anthropic/MessagesDialect.cs` (`MessagesTranslator`, `MessagesStream`, `AnthropicErrors`),
+`Endpoints/MessagesEndpoints.cs`, the node's `LocalApi/LocalMessagesEndpoints.cs`. Phase 63 is the other direction (this fleet
+*asking* Anthropic); the two share a wire format and no code.
+
+**D1 — `POST /v1/messages` is a translation at the edge, and nothing past it learns the dialect.** The body becomes the
+Ollama chat `InferenceCore.DispatchAsync` already carries (rule 6, 21 D3): admission, routing, failover, the queue, providers,
+retrieval headers and metering are the ones a chat has. The translator is in `InferHub.Shared` because a solo node answers
+the same route with the same code (37 D2); `MessagesParityTests` compares the two over real Kestrel. **Rejected: forwarding
+the body to an `anthropic` provider untouched** — a second dispatch path, and only for a fleet that has a vendor.
+
+**D2 — `x-api-key` is the same key read from a second header, on every guarded route.** `BearerApiKeyMiddleware` and the
+node's guard take `Authorization: Bearer` first, then `x-api-key`: it opens nothing a Bearer token did not (an admin key still
+cannot run inference, 60). **Rejected: honouring it on `/v1/messages` only** — the SDK sends it to `/v1/models` too, and a key
+valid on one route of a prefix and unread on the next is a 401 nobody can explain.
+
+**D3 — A refusal is in Anthropic's envelope, and its `error.type` follows the status.** `{"type":"error","error":{type,message}}`,
+from `AnthropicErrors.TypeFor`: 400 invalid_request, 401 authentication, 402 billing, 403 permission, 404 not_found, 413
+request_too_large, 429 rate_limit, 503 overloaded, 504 timeout, else api_error. The SDKs pick the exception class from it and
+retry by it. The guard writes it too, for the route or a request carrying `anthropic-version`. `Retry-After` is kept (25 D4).
+
+**D4 — A stream is named events with no `[DONE]`, and a tool call goes out whole.** `message_start`, a block's
+start/deltas/stop, `message_delta` (the stop reason and the real counts — Ollama reports the input count on its last chunk, so
+`message_start` says 0), `message_stop`. Ollama sends a call in one chunk (27), so it is one `tool_use` block and one
+`input_json_delta`. A failure after the first byte is an `error` event and never a `message_stop`: an answer cut short must
+not read as one that finished.
+
+**D5 — `max_tokens` is required and becomes `num_predict`; `thinking` is shown, never switched.** The API requires the first
+(63 D2 the other way round). `thinking: enabled|adaptive` means the caller can read thinking blocks, so a model's reasoning is
+rendered (signature `""`); without it the reasoning is dropped. It never sends Ollama's `think`: Claude Code asks for
+`adaptive` on every call, and a model that cannot think answers 400 to `think: true`.
+
+**D6 — What nothing here can do is refused by name.** A remote image URL → 400 (29 D2: a hub that fetches a caller's URL is
+an SSRF proxy); a server tool (web search, code execution) → 400, because a model told it has a tool nobody runs answers
+worse than one told nothing; `/v1/messages/count_tokens` → 501 (`AnthropicErrors.NoTokenCount`). **Rejected: estimating the
+count** — a client budgets its context against that number, and no tokenizer here matches the models served. `cache_control`,
+`metadata`, `context_management` and `output_config.effort` are read past: they change the vendor's bill, not the answer.
+
+**D7 — `GET /v1/models` answers in Anthropic's shape to a caller that sends `anthropic-version`.** One path, two dialects, told
+apart by the header every Anthropic SDK sends. `tool_choice` is passed on (`any` → `required`) but Ollama does not enforce it;
+`none` withholds the tools, which does. `inferhub_anthropic_requests_total` is hub-wide and present at zero.
+
+> **Found by asking for `max_tokens` through a real node:** OllamaClient 2.0.1's DTOs had no `done_reason`, `thinking` or tool
+> ids, and `OllamaBackend` re-serializes them — so `finish_reason: length` had never reached a client of an Ollama node, in any
+> dialect. The node is on **2.2.0** now. On a solo node an unknown model is the engine's failure, a 502, as in its other dialects.
+
 ### Phases 86, 89 and 110 moved out in phase 110
 
 **Phase 86's hub half (the warm tier), 89 (dispatch deadlines) and 110 (the slot wait) are in

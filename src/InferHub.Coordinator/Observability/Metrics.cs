@@ -15,6 +15,7 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
     private long failoversSucceeded;
     private long nodesEvicted;
     private long openAiRequestsTotal;
+    private long anthropicRequestsTotal;
     private long fallbackDispatched;
     private long providerRefused;
     private long vectorReplicasHealed;
@@ -87,6 +88,9 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
     // How much of the traffic arrives over the OpenAI dialect. One number — the per-node and
     // per-collection trees already exist and a third would be a metrics system, not a metric.
     public void RecordOpenAiRequest() => Interlocked.Increment(ref openAiRequestsTotal);
+
+    /// <summary>Phase 168: a request that arrived as Anthropic's <c>/v1/messages</c>.</summary>
+    public void RecordAnthropicRequest() => Interlocked.Increment(ref anthropicRequestsTotal);
 
     /// <summary>
     /// A request left the fleet. The model name is recorded; the prompt and the answer are not,
@@ -359,7 +363,8 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
                 .Select(pair => pair.Value.Read(pair.Key))
                 .OrderBy(snapshot => snapshot.Provider, StringComparer.Ordinal)
                 .ToArray(),
-            Interlocked.Read(ref providerRefused));
+            Interlocked.Read(ref providerRefused),
+            Interlocked.Read(ref anthropicRequestsTotal));
     }
 
     private static VectorCollectionMetricsSnapshot SnapshotOf(string collection, VectorCollectionCounter counter)
@@ -577,7 +582,8 @@ public sealed record MetricsSnapshot(
     IReadOnlyList<ProviderDispatchSnapshot>? PerProvider = null,
     // Phase 66. Steered requests refused before anything left the hub. One number for the whole
     // hub, and 66 D6 is the reason it carries no label.
-    long ProviderRefused = 0);
+    long ProviderRefused = 0,
+    long AnthropicRequestsTotal = 0);
 
 /// <summary>
 /// One provider's dispatches (phase 61): how many, and the model of the most recent one.

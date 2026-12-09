@@ -280,11 +280,22 @@ public static class OpenAiEndpoints
             JsonOptions);
     }
 
-    private static IResult HandleListModels(INodeRegistry registry, IServiceProvider services, Metrics metrics)
+    private static IResult HandleListModels(HttpContext httpContext, INodeRegistry registry, IServiceProvider services, Metrics metrics)
     {
+        var providers = services.GetService<IProviderRegistry>();
+
+        // Phase 168: two dialects share this path, and the header every Anthropic SDK sends says which one is asking.
+        if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Anthropic.AnthropicErrors.VersionHeader))
+        {
+            metrics.RecordAnthropicRequest();
+            return Results.Text(
+                InferHub.Shared.Anthropic.MessagesTranslator.ToModelList(
+                    ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>()).Select(model => model.Name)),
+                "application/json");
+        }
+
         metrics.RecordOpenAiRequest();
 
-        var providers = services.GetService<IProviderRegistry>();
         var created = ResponseTranslator.UnixNow();
         var capabilities = CapabilitiesByModel(registry);
         var models = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>())
@@ -384,7 +395,7 @@ public static class OpenAiEndpoints
     /// Wiring, not new machinery: the same pipeline the Ollama surface uses, driven by the
     /// same header. An OpenAI client sets it once via <c>default_headers</c> and gets RAG.
     /// </summary>
-    private static async Task<(string RawJson, string? Sources)> ApplyRetrievalAsync(
+    internal static async Task<(string RawJson, string? Sources)> ApplyRetrievalAsync(
         HttpContext httpContext,
         string ollamaJson,
         ChatRequest ollamaRequest,

@@ -686,6 +686,27 @@ public class PrometheusMetricsTests
         Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
     }
 
+    /// <summary>
+    /// Phase 168. How much of the traffic arrives as Anthropic's dialect: hub-wide, unlabelled, and present at
+    /// zero — a hub nobody has pointed an Anthropic client at is saying something (28 D5's fleet counters).
+    /// </summary>
+    [Fact]
+    public void TheAnthropicRequestCounterIsPresentAtZeroAndCounts()
+    {
+        var quiet = Exposition.Parse(PrometheusFormatter.Format(SampleScrape()));
+
+        Assert.Equal(0, quiet.Value("inferhub_anthropic_requests_total"));
+        Assert.Empty(Assert.Single(quiet.Samples, s => s.Name == "inferhub_anthropic_requests_total").Labels);
+
+        var metrics = new Metrics();
+        metrics.RecordAnthropicRequest();
+        metrics.RecordAnthropicRequest();
+
+        var busy = Exposition.Parse(PrometheusFormatter.Format(SampleScrape() with { Metrics = metrics.Snapshot(DateTimeOffset.UtcNow) }));
+
+        Assert.Equal(2, busy.Value("inferhub_anthropic_requests_total"));
+    }
+
     private static PrometheusScrape SampleScrape()
     {
         var metrics = new Metrics();

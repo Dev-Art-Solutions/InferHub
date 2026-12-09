@@ -284,6 +284,7 @@ internal static class LocalOpenAiEndpoints
     }
 
     private static async Task<IResult> HandleListModelsAsync(
+        HttpContext httpContext,
         IInferenceBackend backend,
         IOptions<NodeOptions> nodeOptions,
         CancellationToken cancellationToken)
@@ -292,6 +293,14 @@ internal static class LocalOpenAiEndpoints
         var models = LocalApiEndpoints.VisibleModels(
             await backend.ListModelsAsync(cancellationToken) ?? [],
             nodeOptions.Value);
+
+        // Phase 168: the same path in Anthropic's shape for a caller that says it speaks that dialect, as on the hub.
+        if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Anthropic.AnthropicErrors.VersionHeader))
+        {
+            return Results.Text(
+                InferHub.Shared.Anthropic.MessagesTranslator.ToModelList(models.Select(model => model.Name)),
+                "application/json");
+        }
 
         // Phase 40, and the parity that matters: a client pointed at a solo node sees the same
         // `capabilities` field it sees on the hub, meaning the same thing.

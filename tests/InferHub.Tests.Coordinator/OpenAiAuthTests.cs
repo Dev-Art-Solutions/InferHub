@@ -33,6 +33,9 @@ public class OpenAiAuthTests
     [InlineData("/v1/files/file-abc/content")]
     [InlineData("/v1/batches")]
     [InlineData("/v1/batches/batch_abc/cancel")]
+    // Phase 168: a third dialect under the prefix the first one guarded — checked, not assumed.
+    [InlineData("/v1/messages")]
+    [InlineData("/v1/messages/count_tokens")]
     public async Task OpenAiRoutesRejectMissingToken(string path)
     {
         var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);
@@ -244,6 +247,59 @@ public class OpenAiAuthTests
         using var document = System.Text.Json.JsonDocument.Parse(json);
 
         Assert.Equal("missing bearer token", document.RootElement.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// Phase 168. An Anthropic client puts its key in <c>x-api-key</c>. It is the same key read from a second
+    /// header, so it opens exactly what the Bearer token opened — on every guarded route, not only its own.
+    /// </summary>
+    [Theory]
+    [InlineData("/v1/messages")]
+    [InlineData("/v1/models")]
+    [InlineData("/api/chat")]
+    public async Task AKeyInAnthropicsHeaderOpensWhatTheBearerTokenOpens(string path)
+    {
+        var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);
+        var context = NewContext(path, remoteIp: IPAddress.Parse("8.8.8.8"));
+        context.Request.Headers["x-api-key"] = "secret";
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(nextCalled());
+    }
+
+    [Fact]
+    public async Task AWrongKeyInAnthropicsHeaderIsRefusedInAnthropicsEnvelope()
+    {
+        var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);
+        var context = NewContext("/v1/messages", remoteIp: IPAddress.Parse("8.8.8.8"));
+        context.Request.Headers["x-api-key"] = "wrong";
+        context.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(nextCalled());
+        Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
+
+        // The SDK reads error.type to pick the exception it raises; an OpenAI envelope here is an unreadable 401.
+        var error = System.Text.Json.JsonDocument.Parse(((MemoryStream)context.Response.Body).ToArray()).RootElement;
+        Assert.Equal("error", error.GetProperty("type").GetString());
+        Assert.Equal("authentication_error", error.GetProperty("error").GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task AnAdminKeyInAnthropicsHeaderStillCannotRunInference()
+    {
+        // 60's line, held for the new header: the admin scope reads the fleet and spends no GPU time.
+        var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"], adminKeys: ["admin"]);
+        var context = NewContext("/v1/messages", remoteIp: IPAddress.Parse("8.8.8.8"));
+        context.Request.Headers["x-api-key"] = "admin";
+        context.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(nextCalled());
+        Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
     }
 
     private static BearerApiKeyMiddleware NewBearerMiddleware(
