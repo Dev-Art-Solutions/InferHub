@@ -1,5 +1,6 @@
 slug: inferhub-3-130-the-fleet-answers-openais-responses-api
 title: InferHub 3.130: Codex and OpenAI's Responses API run against your own machines
+id: 6b19e3d1046c4118ac3d3e7a (posted 2026-12-10, EN visible)
 
 <p>InferHub turns the machines you own into one address that programs send their AI requests to. A program could already talk to that address the way Ollama's programs do, the way OpenAI's Chat Completions programs do, and since 3.129 the way Anthropic's do. OpenAI's newer API, the Responses API, had no way in. Codex CLI uses it, and so do the OpenAI SDKs' <code>responses.create</code> and many agent frameworks.</p>
 
