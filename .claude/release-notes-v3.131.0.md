@@ -86,3 +86,11 @@ Tests: 3 377 passed, 83 skipped.
 - **On a solo node an unknown model is a `502`**, as in its other dialects; on a coordinator it is a `404`.
 - Only the Python SDK and the Gemini CLI were used. The JS SDK, backends other than Ollama, and a cloud provider
   answering a Gemini request were not run live. An active-active cluster was covered by tests, not run live.
+
+## Checked on the published images
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.131.0` and `inferhub-node:3.131.0`, both labelled with revision
+`a01508e`, the tag's commit. Their `/app` was pulled from the registry and run natively: the binaries, not the
+containers, so the images' OS layers were not exercised. A coordinator with one meshed node and a solo node on the
+same Ollama, with `google-genai` 3.9.0 and the check script with its thinking check on: 26 of 26 on each. The
+Gemini CLI 0.73.0 ran its `read_file` tool through the published coordinator and quoted the file back.
