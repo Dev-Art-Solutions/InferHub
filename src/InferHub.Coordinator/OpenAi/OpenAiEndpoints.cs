@@ -282,6 +282,12 @@ public static class OpenAiEndpoints
 
     private static IResult HandleListModels(HttpContext httpContext, INodeRegistry registry, IServiceProvider services, Metrics metrics)
     {
+        // Phase 170 D1: google-genai 3.x lists at /v1/models, and its key header says which dialect is asking.
+        if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
+        {
+            return Endpoints.GeminiEndpoints.ListModels(httpContext, registry, services, metrics);
+        }
+
         var providers = services.GetService<IProviderRegistry>();
 
         // Phase 168: two dialects share this path, and the header every Anthropic SDK sends says which one is asking.
@@ -330,8 +336,13 @@ public static class OpenAiEndpoints
         return Results.Json(new ModelList(models), JsonOptions);
     }
 
-    private static IResult HandleGetModel(string id, INodeRegistry registry, IServiceProvider services, Metrics metrics)
+    private static IResult HandleGetModel(HttpContext httpContext, string id, INodeRegistry registry, IServiceProvider services, Metrics metrics)
     {
+        if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
+        {
+            return Endpoints.GeminiEndpoints.GetModel(id, registry, services, metrics);
+        }
+
         metrics.RecordOpenAiRequest();
 
         var providers = services.GetService<IProviderRegistry>();
@@ -362,7 +373,7 @@ public static class OpenAiEndpoints
     /// does (65 D5) — which is exactly what a provider-served request can be. Listing <c>embed</c>
     /// there would be a promise the hub answers with a 404.
     /// </summary>
-    private static IReadOnlyList<string>? CapabilitiesOf(
+    internal static IReadOnlyList<string>? CapabilitiesOf(
         INodeRegistry registry,
         IProviderRegistry? providers,
         ILookup<string, string> lookup,
@@ -376,7 +387,7 @@ public static class OpenAiEndpoints
     /// reports capability → models, which is the shape routing wants; a client asking about one
     /// model wants the inverse, and inverting it here keeps the registry's answer single-purpose.
     /// </summary>
-    private static ILookup<string, string> CapabilitiesByModel(INodeRegistry registry)
+    internal static ILookup<string, string> CapabilitiesByModel(INodeRegistry registry)
         => registry
             .CapabilitySummary()
             .SelectMany(summary => summary.Models.Select(model => (Model: model, summary.Capability)))

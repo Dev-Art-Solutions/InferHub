@@ -31,6 +31,9 @@ public sealed class LocalApiAuthMiddleware(
     private const string OllamaPathPrefix = "/api";
     private const string OpenAiPathPrefix = "/v1";
 
+    /// <summary>Phase 170: Google's Gemini API. A sibling of <c>/v1</c>, not under it — segments, not characters.</summary>
+    private const string GeminiPathPrefix = InferHub.Shared.Gemini.GenerateContentTranslator.PathPrefix;
+
     private readonly LocalApiOptions settings = options.Value;
 
     private readonly byte[][] keyHashes =
@@ -74,9 +77,10 @@ public sealed class LocalApiAuthMiddleware(
             return;
         }
 
-        // Phase 168: an Anthropic client puts its key in x-api-key; the same key in a second header, as on the hub.
+        // Phase 168: an Anthropic client puts its key in x-api-key; 170: a Google one in x-goog-api-key. The same key, as on the hub.
         var token = ExtractBearerToken(context.Request.Headers.Authorization)
-            ?? (context.Request.Headers[InferHub.Shared.Anthropic.AnthropicErrors.KeyHeader].ToString().Trim() is { Length: > 0 } key ? key : null);
+            ?? (context.Request.Headers[InferHub.Shared.Anthropic.AnthropicErrors.KeyHeader].ToString().Trim() is { Length: > 0 } key ? key : null)
+            ?? (context.Request.Headers[InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader].ToString().Trim() is { Length: > 0 } goog ? goog : null);
 
         if (token is null)
         {
@@ -122,7 +126,7 @@ public sealed class LocalApiAuthMiddleware(
     private static bool IsGuardedPath(PathString path)
         => !path.StartsWithSegments(LocalControlEndpoints.Prefix)
            && (path.StartsWithSegments(OllamaPathPrefix) || path.StartsWithSegments(OpenAiPathPrefix)
-               || path.StartsWithSegments(LocalMcpEndpoints.Path));
+               || path.StartsWithSegments(GeminiPathPrefix) || path.StartsWithSegments(LocalMcpEndpoints.Path));
 
     private static string? ExtractBearerToken(string? authorizationHeader)
     {
@@ -140,6 +144,16 @@ public sealed class LocalApiAuthMiddleware(
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         context.Response.Headers.WWWAuthenticate = "Bearer";
+
+        if (context.Request.Path.StartsWithSegments(GeminiPathPrefix)
+            || context.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(InferHub.Shared.Gemini.GoogleErrors.Envelope(
+                message + (context.Request.Query.ContainsKey("key") ? "; a key in the URL is not read, send it in x-goog-api-key" : ""),
+                StatusCodes.Status401Unauthorized));
+            return;
+        }
 
         if (context.Request.Path.StartsWithSegments(LocalMessagesEndpoints.Path)
             || context.Request.Headers.ContainsKey(InferHub.Shared.Anthropic.AnthropicErrors.VersionHeader))

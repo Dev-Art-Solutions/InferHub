@@ -144,6 +144,7 @@ public static class PrometheusFormatter
         Counter(builder, "inferhub_nodes_evicted_total", "Nodes evicted by the heartbeat reaper.", m.NodesEvicted);
         Counter(builder, "inferhub_openai_requests_total", "Requests that arrived over the OpenAI-compatible surface.", m.OpenAiRequestsTotal);
         Counter(builder, "inferhub_anthropic_requests_total", "Requests that arrived as Anthropic's /v1/messages.", m.AnthropicRequestsTotal);
+        Counter(builder, "inferhub_gemini_requests_total", "Requests that arrived as Google's Gemini API under /v1beta.", m.GeminiRequestsTotal);
         Counter(builder, "inferhub_fallback_dispatched_total", "Requests sent to the cloud-burst upstream instead of a node.", m.FallbackDispatched);
 
         // Info-style: the model name is a label, not a value. Absent entirely until a burst has

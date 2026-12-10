@@ -10,6 +10,9 @@ public sealed class BearerApiKeyMiddleware(
 {
     public const string OpenAiPathPrefix = "/v1";
 
+    /// <summary>Phase 170: Google's Gemini API. Not under <see cref="OpenAiPathPrefix"/> — segments, not characters.</summary>
+    public const string GeminiPathPrefix = InferHub.Shared.Gemini.GenerateContentTranslator.PathPrefix;
+
     /// <summary>The <see cref="ResolvedClient"/> for this request, set on every guarded path.</summary>
     public const string ClientItemKey = "InferHub.Client";
 
@@ -135,11 +138,20 @@ public sealed class BearerApiKeyMiddleware(
            && (request.Path.StartsWithSegments("/api/tags")
                || request.Path.StartsWithSegments(StatusPath)
                || request.Path.StartsWithSegments("/api/version")
-               || request.Path.StartsWithSegments("/v1/models"));
+               || request.Path.StartsWithSegments("/v1/models")
+               || request.Path.StartsWithSegments(InferHub.Shared.Gemini.GenerateContentTranslator.ModelsPath));
 
     private static async Task WriteForbiddenAsync(HttpContext context, string message)
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
+
+        if (context.Request.Path.StartsWithSegments(GeminiPathPrefix)
+            || context.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(InferHub.Shared.Gemini.GoogleErrors.Envelope(message, StatusCodes.Status403Forbidden));
+            return;
+        }
 
         if (SpeaksAnthropic(context.Request))
         {
@@ -160,13 +172,27 @@ public sealed class BearerApiKeyMiddleware(
     private static bool IsGuardedPath(PathString path)
     {
         return path.StartsWithSegments(OllamaPathPrefix)
-            || path.StartsWithSegments(OpenAiPathPrefix);
+            || path.StartsWithSegments(OpenAiPathPrefix)
+            || path.StartsWithSegments(GeminiPathPrefix);
     }
 
+    /// <summary>
+    /// Anthropic's <c>x-api-key</c>, then (phase 170) Google's <c>x-goog-api-key</c>. Google's <c>?key=</c> is not read: a
+    /// key in a URL is a key in every proxy's access log (170 D2).
+    /// </summary>
     private static string? ExtractApiKey(HttpRequest request)
     {
-        var key = request.Headers[InferHub.Shared.Anthropic.AnthropicErrors.KeyHeader].ToString().Trim();
-        return key.Length == 0 ? null : key;
+        foreach (var header in new[] { InferHub.Shared.Anthropic.AnthropicErrors.KeyHeader, InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader })
+        {
+            var key = request.Headers[header].ToString().Trim();
+
+            if (key.Length > 0)
+            {
+                return key;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>A request in Anthropic's dialect: its route, or the header its SDKs send on every call.</summary>
@@ -197,6 +223,16 @@ public sealed class BearerApiKeyMiddleware(
 
         // Each surface rejects in its own dialect — an OpenAI SDK parses error.error.message
         // and will surface a useless "unknown error" against the Ollama envelope.
+        if (context.Request.Path.StartsWithSegments(GeminiPathPrefix)
+            || context.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(InferHub.Shared.Gemini.GoogleErrors.Envelope(
+                message + (context.Request.Query.ContainsKey("key") ? "; a key in the URL is not read, send it in x-goog-api-key" : ""),
+                StatusCodes.Status401Unauthorized));
+            return;
+        }
+
         if (SpeaksAnthropic(context.Request))
         {
             context.Response.ContentType = "application/json";

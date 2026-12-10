@@ -213,7 +213,8 @@ public sealed class OrganisationMiddleware(RequestDelegate next, OrganisationPol
         if (!policy.Enabled
             || path.StartsWithSegments(AdminApiKeyMiddleware.AdminPathPrefix)
             || path.StartsWithSegments("/api/status")
-            || !(path.StartsWithSegments("/api") || path.StartsWithSegments(BearerApiKeyMiddleware.OpenAiPathPrefix)))
+            || !(path.StartsWithSegments("/api") || path.StartsWithSegments(BearerApiKeyMiddleware.OpenAiPathPrefix)
+                 || path.StartsWithSegments(BearerApiKeyMiddleware.GeminiPathPrefix)))
         {
             await next(context);
             return;

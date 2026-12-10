@@ -707,6 +707,23 @@ public class PrometheusMetricsTests
         Assert.Equal(2, busy.Value("inferhub_anthropic_requests_total"));
     }
 
+    /// <summary>Phase 170. The same for Google's dialect: hub-wide, unlabelled, present at zero.</summary>
+    [Fact]
+    public void TheGeminiRequestCounterIsPresentAtZeroAndCounts()
+    {
+        var quiet = Exposition.Parse(PrometheusFormatter.Format(SampleScrape()));
+
+        Assert.Equal(0, quiet.Value("inferhub_gemini_requests_total"));
+        Assert.Empty(Assert.Single(quiet.Samples, s => s.Name == "inferhub_gemini_requests_total").Labels);
+
+        var metrics = new Metrics();
+        metrics.RecordGeminiRequest();
+
+        var busy = Exposition.Parse(PrometheusFormatter.Format(SampleScrape() with { Metrics = metrics.Snapshot(DateTimeOffset.UtcNow) }));
+
+        Assert.Equal(1, busy.Value("inferhub_gemini_requests_total"));
+    }
+
     private static PrometheusScrape SampleScrape()
     {
         var metrics = new Metrics();

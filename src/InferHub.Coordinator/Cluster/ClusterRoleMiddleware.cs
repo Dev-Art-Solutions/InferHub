@@ -41,6 +41,8 @@ internal sealed class ClusterRoleMiddleware(RequestDelegate next, IClusterMember
         "/api/collections",
         "/api/vector",
         "/v1",
+        // Phase 170: Google's Gemini API — a sibling of /v1, not under it.
+        "/v1beta",
         // Phase 154: MCP tools run models and read the fleet, which a standby has none of.
         "/mcp",
         // The node hub, and this is where node failover is actually enforced. An exception thrown
@@ -113,7 +115,9 @@ internal sealed class ClusterRoleMiddleware(RequestDelegate next, IClusterMember
 
         // Each dialect gets its own envelope, for the same reason phase 29's node errors do: an
         // SDK that reads error.message must find a sentence there, not an unknown-error placeholder.
-        var body = context.Request.Path.StartsWithSegments("/v1", StringComparison.OrdinalIgnoreCase)
+        var body = context.Request.Path.StartsWithSegments("/v1beta", StringComparison.OrdinalIgnoreCase)
+            ? InferHub.Shared.Gemini.GoogleErrors.Envelope(message, StatusCodes.Status503ServiceUnavailable)
+            : context.Request.Path.StartsWithSegments("/v1", StringComparison.OrdinalIgnoreCase)
             ? JsonSerializer.Serialize(OpenAiErrorEnvelope.Create(message, OpenAiErrorTypes.ApiError, "standby_coordinator"))
             : JsonSerializer.Serialize(new { error = message });
 

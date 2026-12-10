@@ -40,6 +40,11 @@ public class OpenAiAuthTests
     [InlineData("/v1/responses")]
     [InlineData("/v1/responses/input_tokens")]
     [InlineData("/v1/responses/resp_abc")]
+    // Phase 170: Google's routes under v1, and its own prefix — a sibling of /v1 that StartsWithSegments("/v1") does not match.
+    [InlineData("/v1/models/llama3:generateContent")]
+    [InlineData("/v1beta/models/llama3:generateContent")]
+    [InlineData("/v1beta/models/llama3:streamGenerateContent")]
+    [InlineData("/v1beta/models")]
     public async Task OpenAiRoutesRejectMissingToken(string path)
     {
         var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);
@@ -298,6 +303,75 @@ public class OpenAiAuthTests
         var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"], adminKeys: ["admin"]);
         var context = NewContext("/v1/messages", remoteIp: IPAddress.Parse("8.8.8.8"));
         context.Request.Headers["x-api-key"] = "admin";
+        context.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(nextCalled());
+        Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
+    }
+
+    /// <summary>
+    /// Phase 170. A Google client puts its key in <c>x-goog-api-key</c>: the same key from a third header, opening exactly
+    /// what the Bearer token opened.
+    /// </summary>
+    [Theory]
+    [InlineData("/v1beta/models/llama3:generateContent")]
+    [InlineData("/v1/models/llama3:generateContent")]
+    [InlineData("/api/chat")]
+    public async Task AKeyInGooglesHeaderOpensWhatTheBearerTokenOpens(string path)
+    {
+        var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);
+        var context = NewContext(path, remoteIp: IPAddress.Parse("8.8.8.8"));
+        context.Request.Headers["x-goog-api-key"] = "secret";
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(nextCalled());
+    }
+
+    [Theory]
+    [InlineData("/v1beta/models/llama3:generateContent")]
+    [InlineData("/v1/models/llama3:generateContent")]
+    public async Task AWrongKeyInGooglesHeaderIsRefusedInGooglesEnvelope(string path)
+    {
+        var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);
+        var context = NewContext(path, remoteIp: IPAddress.Parse("8.8.8.8"));
+        context.Request.Headers["x-goog-api-key"] = "wrong";
+        context.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(nextCalled());
+        Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
+
+        // google-genai raises on error.code and reads error.status; an OpenAI envelope here is an unreadable 401.
+        var error = System.Text.Json.JsonDocument.Parse(((MemoryStream)context.Response.Body).ToArray()).RootElement.GetProperty("error");
+        Assert.Equal(401, error.GetProperty("code").GetInt32());
+        Assert.Equal("UNAUTHENTICATED", error.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task AKeyInTheUrlIsNotReadAndTheRefusalSaysWhereItGoes()
+    {
+        // 170 D2: a key in a query string is a key in every proxy's access log.
+        var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"]);
+        var context = NewContext("/v1beta/models/llama3:generateContent", remoteIp: IPAddress.Parse("8.8.8.8"));
+        context.Request.QueryString = new QueryString("?key=secret");
+        context.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(context);
+
+        Assert.False(nextCalled());
+        Assert.Contains("x-goog-api-key", System.Text.Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
+    }
+
+    [Fact]
+    public async Task AnAdminKeyInGooglesHeaderStillCannotRunInference()
+    {
+        var middleware = NewBearerMiddleware(out var nextCalled, apiKeys: ["secret"], adminKeys: ["admin"]);
+        var context = NewContext("/v1beta/models/llama3:generateContent", remoteIp: IPAddress.Parse("8.8.8.8"));
+        context.Request.Headers["x-goog-api-key"] = "admin";
         context.Response.Body = new MemoryStream();
 
         await middleware.InvokeAsync(context);

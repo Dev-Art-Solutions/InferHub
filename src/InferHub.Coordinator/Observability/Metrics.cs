@@ -16,6 +16,7 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
     private long nodesEvicted;
     private long openAiRequestsTotal;
     private long anthropicRequestsTotal;
+    private long geminiRequestsTotal;
     private long fallbackDispatched;
     private long providerRefused;
     private long vectorReplicasHealed;
@@ -91,6 +92,9 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
 
     /// <summary>Phase 168: a request that arrived as Anthropic's <c>/v1/messages</c>.</summary>
     public void RecordAnthropicRequest() => Interlocked.Increment(ref anthropicRequestsTotal);
+
+    /// <summary>Phase 170: a request that arrived as Google's Gemini API under <c>/v1beta</c>.</summary>
+    public void RecordGeminiRequest() => Interlocked.Increment(ref geminiRequestsTotal);
 
     /// <summary>
     /// A request left the fleet. The model name is recorded; the prompt and the answer are not,
@@ -364,7 +368,8 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
                 .OrderBy(snapshot => snapshot.Provider, StringComparer.Ordinal)
                 .ToArray(),
             Interlocked.Read(ref providerRefused),
-            Interlocked.Read(ref anthropicRequestsTotal));
+            Interlocked.Read(ref anthropicRequestsTotal),
+            Interlocked.Read(ref geminiRequestsTotal));
     }
 
     private static VectorCollectionMetricsSnapshot SnapshotOf(string collection, VectorCollectionCounter counter)
@@ -583,7 +588,8 @@ public sealed record MetricsSnapshot(
     // Phase 66. Steered requests refused before anything left the hub. One number for the whole
     // hub, and 66 D6 is the reason it carries no label.
     long ProviderRefused = 0,
-    long AnthropicRequestsTotal = 0);
+    long AnthropicRequestsTotal = 0,
+    long GeminiRequestsTotal = 0);
 
 /// <summary>
 /// One provider's dispatches (phase 61): how many, and the model of the most recent one.

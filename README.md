@@ -719,6 +719,7 @@ vision and both dialects work here without being reimplemented.
 | `POST /v1/embeddings`, `GET /v1/models` | ✅ | |
 | `POST /v1/messages` | ✅ | Anthropic's Messages API (v3.129+), blocking and streaming. `x-api-key` or Bearer. |
 | `POST /v1/responses` | ✅ | OpenAI's Responses API (v3.130+), blocking and streaming. Nothing kept: `store: false`. |
+| `POST /v1beta/models/{model}:generateContent` and the rest | ✅ | Google's Gemini API (v3.131+), also under `/v1/models/…`. `x-goog-api-key` or Bearer. |
 | `GET /health` | ✅ | Open and unauthenticated, like the hub's. Reports `mode: "solo"`. |
 | `GET /api/status` | ⚠️ | A **smaller, different** document with a `mode` discriminator — one node, its models, its in-flight count. No fleet metrics. |
 | `X-InferHub-Retrieve` header | ⚙️ | **501** unless you turn on [retrieval](#retrieval-on-a-standalone-node-v36) (v3.6+). |
@@ -4401,6 +4402,70 @@ What is not there, and says so:
 - **`tool_choice: "required"`** is not enforced by Ollama.
 
 The requests count in `inferhub_openai_requests_total`. A [solo node](#solo-mode--just-the-node-v35) answers the same
+routes.
+
+## Google's Gemini API (v3.131)
+
+The coordinator also answers Google's Gemini API — the `google-genai` SDKs, the Gemini CLI, LangChain's Google
+integration. Point them at the hub's root URL and use a model name your nodes hold. Both path versions are served:
+the Gemini CLI calls `/v1beta`, and `google-genai` 3.x calls `/v1`.
+
+| Endpoint | Notes |
+|---|---|
+| `POST /v1beta/models/{model}:generateContent` | Blocking. Also under `/v1/models/…`. Maps to the `chat` job kind. |
+| `POST …/models/{model}:streamGenerateContent` | Streaming: server-sent events with `?alt=sse` (what every SDK sends), one JSON array without it. |
+| `POST …/models/{model}:embedContent`, `:batchEmbedContents` | Through the same admission as `/v1/embeddings`. |
+| `GET /v1beta/models`, `GET /v1beta/models/{model}` | The fleet's models with the methods each answers. `GET /v1/models` answers in this shape when the request carries `x-goog-api-key`. |
+| `POST …/models/{model}:countTokens` | **501.** No tokenizer here; the counts of a request are in the `usageMetadata` of its answer. |
+
+The key goes in `x-goog-api-key` (or `Authorization: Bearer`). **A key in the URL (`?key=`) is not read**: it would
+land in every proxy's access log.
+
+```python
+from google import genai
+from google.genai import types
+
+client = genai.Client(api_key="your-inferhub-key",
+                      http_options=types.HttpOptions(base_url="http://hub.example:5080"))
+
+response = client.models.generate_content(model="qwen3.8", contents="Why is the sky blue?")
+print(response.text)
+```
+
+The Gemini CLI, pointed at a fleet (and `"security": {"auth": {"selectedType": "gemini-api-key"}}` in its settings):
+
+```bash
+GOOGLE_GEMINI_BASE_URL=http://hub.example:5080 GEMINI_API_KEY=your-inferhub-key gemini -m qwen3.8
+```
+
+A request is admitted, routed, queued, failed over and metered exactly as a chat is, with the same client key and
+limits. `X-InferHub-Retrieve`, `X-InferHub-Provider` and `X-InferHub-Conversation` work here too. In an
+active-active cluster a member passes a Gemini request on by the model in its path.
+
+What is translated:
+
+- **`contents`** with `user` and `model` turns: text, pictures as `inlineData`, `functionCall` and
+  `functionResponse`. **`systemInstruction`**. Fields are read in either spelling, `mimeType` or `mime_type`, as
+  Google's own endpoint reads them.
+- **`generationConfig`**: `temperature`, `topP`, `topK`, `seed`, `maxOutputTokens` (an answer cut by it ends in
+  `finishReason: "MAX_TOKENS"`), `stopSequences`, the two penalties, and structured output — `responseSchema`
+  (OpenAPI's `"type": "OBJECT"` is converted), `responseJsonSchema`, or `responseMimeType: "application/json"`.
+- **Functions.** `functionDeclarations` with `parameters` or `parametersJsonSchema`; `toolConfig.functionCallingConfig`
+  `AUTO`, `ANY` (with `allowedFunctionNames`) and `NONE`. Automatic function calling in the SDK works.
+- **Thinking.** With `thinkingConfig.includeThoughts`, a model's reasoning comes back as parts with `thought: true`.
+  The budget switches nothing on.
+
+What is not there, and says so:
+
+- **Nothing is kept.** `cachedContent` and `fileData` parts (the Files API) are a 400; send pictures inline.
+- **Hosted tools** (`googleSearch`, `codeExecution`, `urlContext` and the rest) run at Google. Offered, they are
+  withheld from the model and named in the `X-InferHub-Tools-Withheld` response header.
+- **One candidate, text out.** `candidateCount` above 1, audio or image `responseModalities` and `responseLogprobs`
+  are a 400. `safetySettings` is read past: no filter runs here.
+- **`outputDimensionality`** on an embedding is a 400: a vector cut short is only right for a model trained for it.
+- **Vertex AI paths** (`projects/…/locations/…`) are not served.
+
+The requests count in `inferhub_gemini_requests_total`. A [solo node](#solo-mode--just-the-node-v35) answers the same
 routes.
 
 ## colibri — a model bigger than your RAM (v3.58)

@@ -511,6 +511,7 @@ app.MapJobEndpoints();
 app.MapOpenAiEndpoints();
 app.MapMessagesEndpoints();
 app.MapResponsesEndpoints();
+app.MapGeminiEndpoints();
 app.MapBatchEndpoints();
 app.MapToolEndpoints();
 

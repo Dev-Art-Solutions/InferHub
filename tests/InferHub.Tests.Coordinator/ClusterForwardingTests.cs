@@ -173,6 +173,44 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
         Assert.Contains("\"peer-model\"", seen.Body);
     }
 
+    /// <summary>
+    /// Phase 170: Google's API names its model in the path, never in the body. Read from the body alone, every Gemini
+    /// request for a model another member holds would have been served here — and answered 404.
+    /// </summary>
+    [Theory]
+    [InlineData("/v1beta/models/peer-model:streamGenerateContent?alt=sse")]
+    [InlineData("/v1/models/peer-model:generateContent")]
+    public async Task AGeminiRequestIsPassedOnByTheModelInItsPath(string path)
+    {
+        secondChunk.TrySetResult();
+        using var request = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new StringContent("""{"contents":[{"parts":[{"text":"hi"}]}]}""", Encoding.UTF8, "application/json")
+        };
+        request.Headers.Add("x-goog-api-key", "client-key");
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal("hub-b", response.Headers.GetValues(ClusterForwardingMiddleware.ForwardedToHeader).Single());
+        Assert.Equal(path, Assert.Single(seenByB).PathAndQuery);
+    }
+
+    [Theory]
+    [InlineData("/v1beta/models/local-model:generateContent")]
+    [InlineData("/v1beta/models/nobody-has-it:generateContent")]
+    public async Task AGeminiRequestThisMemberCanServeOrNobodyCanStaysHere(string path)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new StringContent("""{"contents":[{"parts":[{"text":"hi"}]}]}""", Encoding.UTF8, "application/json")
+        };
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal("hub-m", response.Headers.GetValues("X-Served-Here").Single());
+        Assert.Empty(seenByB);
+    }
+
     [Theory]
     [InlineData("local-model", null)]
     [InlineData("nobody-has-it", null)]

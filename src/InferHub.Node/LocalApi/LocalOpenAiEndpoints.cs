@@ -289,6 +289,12 @@ internal static class LocalOpenAiEndpoints
         IOptions<NodeOptions> nodeOptions,
         CancellationToken cancellationToken)
     {
+        // Phase 170 D1: google-genai 3.x lists at /v1/models; its key header says which dialect is asking, as on the hub.
+        if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
+        {
+            return await LocalGeminiEndpoints.ListModelsAsync(backend, nodeOptions, cancellationToken);
+        }
+
         var created = ResponseTranslator.UnixNow();
         var models = LocalApiEndpoints.VisibleModels(
             await backend.ListModelsAsync(cancellationToken) ?? [],
@@ -312,11 +318,17 @@ internal static class LocalOpenAiEndpoints
     }
 
     private static async Task<IResult> HandleGetModelAsync(
+        HttpContext httpContext,
         string id,
         IInferenceBackend backend,
         IOptions<NodeOptions> nodeOptions,
         CancellationToken cancellationToken)
     {
+        if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
+        {
+            return await LocalGeminiEndpoints.GetModelAsync(id, backend, nodeOptions, cancellationToken);
+        }
+
         var models = LocalApiEndpoints.VisibleModels(
             await backend.ListModelsAsync(cancellationToken) ?? [],
             nodeOptions.Value);
@@ -347,7 +359,7 @@ internal static class LocalOpenAiEndpoints
     /// list is the same for each of them — unlike the hub, where the answer is per model because
     /// it is assembled from what different nodes declared.
     /// </summary>
-    private static IReadOnlyList<string>? SoloCapabilities(
+    internal static IReadOnlyList<string>? SoloCapabilities(
         IReadOnlyList<ModelInfo> models,
         IReadOnlyList<string> backendKinds,
         NodeOptions node)

@@ -244,6 +244,18 @@ internal sealed class ClusterForwardingMiddleware(
     {
         var request = context.Request;
 
+        // Phase 170: Google's API names its model in the path (models/{model}:generateContent), never in the body.
+        if (HttpMethods.IsPost(request.Method)
+            && (request.Path.StartsWithSegments(InferHub.Shared.Gemini.GenerateContentTranslator.ModelsPath, out var geminiRest)
+                || request.Path.StartsWithSegments(InferHub.Shared.Gemini.GenerateContentTranslator.V1ModelsPath, out geminiRest))
+            && InferHub.Shared.Gemini.GenerateContentTranslator.SplitPath(geminiRest.Value ?? string.Empty) is (var geminiModel, not null))
+        {
+            // The body is not read here, but a forward rewinds it to copy it, and serving it here after a member that did not
+            // answer reads it again: both need it buffered, as the body-read path below leaves it.
+            request.EnableBuffering();
+            return geminiModel.Length == 0 ? null : geminiModel;
+        }
+
         if (!HttpMethods.IsPost(request.Method)
             || request.Path.StartsWithSegments("/v1/models")
             || !ModelRoutes.Any(route => request.Path.StartsWithSegments(route))

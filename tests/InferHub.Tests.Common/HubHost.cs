@@ -107,6 +107,7 @@ internal sealed class HubHost : IAsyncDisposable
         host.app.MapInferenceEndpoints();
         host.app.MapOpenAiEndpoints();
         host.app.MapMessagesEndpoints();
+        host.app.MapGeminiEndpoints();
         host.app.MapResponsesEndpoints();
         map?.Invoke(host.app);
 
