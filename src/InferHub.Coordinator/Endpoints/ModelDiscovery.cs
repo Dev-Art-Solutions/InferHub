@@ -30,7 +30,20 @@ internal static class ModelDiscovery
     /// </summary>
     public static readonly IReadOnlyList<string> ProviderCapabilities = [CapabilityKinds.Chat];
 
-    public static IReadOnlyList<ModelInfo> Merge(INodeRegistry registry, IProviderRegistry? providers, Cluster.ClusterPeers? peers = null)
+    public static IReadOnlyList<ModelInfo> Merge(INodeRegistry registry, IProviderRegistry? providers, Cluster.ClusterPeers? peers = null, ModelNames? names = null)
+    {
+        var models = Merge(registry, providers, peers);
+
+        // Phase 171: a name a client may ask for and gets an answer to is listed, with no digest or size of its own.
+        return names?.Listed(peers) is { Count: > 0 } aliases
+            ? models
+                .Concat(aliases.Select(alias => new ModelInfo(alias.Name, Digest: null, SizeBytes: null)))
+                .OrderBy(model => model.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : models;
+    }
+
+    private static IReadOnlyList<ModelInfo> Merge(INodeRegistry registry, IProviderRegistry? providers, Cluster.ClusterPeers? peers)
     {
         // Phase 132: in an active-active cluster a model another member's nodes serve is one a client of this member can call
         // (its request is passed on), so it is listed — after this member's own nodes, whose entry wins a name both hold.

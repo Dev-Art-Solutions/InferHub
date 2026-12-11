@@ -147,7 +147,7 @@ public static class GeminiEndpoints
             return Error(outcome.ErrorMessage!, outcome.ErrorStatus!.Value);
         }
 
-        httpContext.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        InferenceCore.Announce(httpContext, outcome);
 
         var id = GenerateContentTranslator.NewResponseId();
 
@@ -232,8 +232,8 @@ public static class GeminiEndpoints
         var providers = services.GetService<IProviderRegistry>();
         var lookup = OpenAiEndpoints.CapabilitiesByModel(registry);
 
-        return ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>())
-            .Select(model => (model.Name, OpenAiEndpoints.CapabilitiesOf(registry, providers, lookup, model.Name)));
+        return ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>())
+            .Select(model => (model.Name, OpenAiEndpoints.CapabilitiesOf(registry, providers, lookup, model.Name, services.GetService<ModelNames>())));
     }
 
     internal static IResult Error(string message, int status)

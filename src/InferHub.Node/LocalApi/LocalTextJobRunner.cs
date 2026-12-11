@@ -20,6 +20,7 @@ public sealed class LocalTextJobRunner
     private readonly TextJobBook book;
     private readonly InferenceExecutor executor;
     private readonly LocalConcurrencyGate? gate;
+    private readonly LocalModelNames? names;
     private readonly INodeIdentity identity;
     private readonly NodeOptions node;
     private readonly ILogger<LocalTextJobRunner> logger;
@@ -32,10 +33,12 @@ public sealed class LocalTextJobRunner
         ILogger<LocalTextJobRunner> logger,
         ITextJobArchive? archive = null,
         LocalConcurrencyGate? gate = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        LocalModelNames? names = null)
     {
         this.executor = executor;
         this.gate = gate;
+        this.names = names;
         this.identity = identity;
         this.node = node.Value;
         this.logger = logger;
@@ -120,7 +123,13 @@ public sealed class LocalTextJobRunner
             job.Dispatched(identity.GetOrCreateNodeId(), node.Name, clock.GetUtcNow());
             book.Archive(job);
 
-            await foreach (var chunk in executor.StreamAsync(new InferenceJob(job.Id, job.Kind, rawJson), linked.Token))
+            // Phase 171: chosen when the job runs, not when it was accepted; its record keeps the name it was submitted with.
+            var model = names is null ? job.Model : await names.ResolveAsync(job.Model, job.Kind, linked.Token);
+            var aliased = !string.Equals(model, job.Model, StringComparison.Ordinal);
+            var chunks = executor.StreamAsync(
+                new InferenceJob(job.Id, job.Kind, aliased ? InferHub.Shared.Models.ModelNameJson.Set(rawJson, model) : rawJson), linked.Token);
+
+            await foreach (var chunk in aliased ? LocalModelNames.Renamed(chunks, job.Model, linked.Token) : chunks)
             {
                 if (job.Accept(chunk, clock.GetUtcNow()) is { } failure)
                 {

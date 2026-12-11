@@ -1,6 +1,7 @@
 using System.Text.Json;
 using InferHub.Coordinator.Services;
 using InferHub.Shared.Contracts;
+using InferHub.Shared.Models;
 using InferHub.Shared.Vector;
 
 namespace InferHub.Coordinator.Endpoints;
@@ -37,19 +38,20 @@ internal static class EmbedEdge
         Failed
     }
 
-    internal readonly record struct Outcome(Ending Ending, string? ResponseJson, int Status, string? Message, int? RetryAfterSeconds = null)
+    internal readonly record struct Outcome(Ending Ending, string? ResponseJson, int Status, string? Message, int? RetryAfterSeconds = null, string? Model = null)
     {
         public bool Answered => Ending == Ending.Answered;
     }
 
-    public static Task<Outcome> RunAsync(
+    public static async Task<Outcome> RunAsync(
         HttpContext httpContext,
         string rawJson,
         string? model,
         IEmbeddingDispatcher embeddings,
         ILogger logger,
-        CancellationToken cancellationToken) =>
-        RunAsync(
+        CancellationToken cancellationToken)
+    {
+        var outcome = await RunAsync(
             InferenceCore.ClientContext.From(httpContext),
             httpContext.RequestServices.GetService<INodeRegistry>(),
             rawJson,
@@ -58,6 +60,15 @@ internal static class EmbedEdge
             logger,
             cancellationToken);
 
+        if (outcome.Answered)
+        {
+            InferenceCore.AnnounceModel(httpContext, outcome.Model);
+        }
+
+        return outcome;
+    }
+
+    /// <summary>Phase 171 D2, the embed half: an alias becomes its model here, and the answer carries the name that was asked.</summary>
     public static async Task<Outcome> RunAsync(
         InferenceCore.ClientContext context,
         INodeRegistry? registry,
@@ -69,6 +80,33 @@ internal static class EmbedEdge
     {
         model = string.IsNullOrWhiteSpace(model) ? ModelOf(rawJson) : model;
 
+        var served = string.IsNullOrWhiteSpace(model) || context.Names is null
+            ? model
+            : context.Names.Resolve(model, CapabilityKinds.Embed, context.Client);
+
+        if (string.Equals(served, model, StringComparison.Ordinal))
+        {
+            return await RunModelAsync(context, registry, rawJson, model, embeddings, logger, cancellationToken);
+        }
+
+        var outcome = await RunModelAsync(context, registry, ModelNameJson.Set(rawJson, served!), served, embeddings, logger, cancellationToken);
+
+        return outcome with
+        {
+            Model = served,
+            ResponseJson = outcome.ResponseJson is { } json ? ModelNameJson.SetIfPresent(json, model!) : null
+        };
+    }
+
+    private static async Task<Outcome> RunModelAsync(
+        InferenceCore.ClientContext context,
+        INodeRegistry? registry,
+        string rawJson,
+        string? model,
+        IEmbeddingDispatcher embeddings,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
         IDisposable? lease = null;
 
         if (!string.IsNullOrWhiteSpace(model))

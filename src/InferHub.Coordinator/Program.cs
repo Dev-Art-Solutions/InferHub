@@ -307,6 +307,13 @@ builder.Services.AddOptions<ProviderOptions>()
     .ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<ProviderOptions>, ProviderOptionsValidator>();
 builder.Services.AddSingleton<IProviderRegistry, ProviderRegistry>();
+// Phase 171: names a client may ask for that are not a model, and the models that answer them. Empty by default, and then
+// every name is itself.
+builder.Services.AddOptions<InferHub.Shared.Models.ModelAliasOptions>()
+    .Bind(builder.Configuration.GetSection(InferHub.Shared.Models.ModelAliasOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<InferHub.Shared.Models.ModelAliasOptions>, ModelAliasOptionsValidator>();
+builder.Services.AddSingleton<ModelNames>();
 // Phase 106. Every provider response passes the quota handler, which reads the vendor's limit headers
 // and nothing else; the refresh asks for spend and a ChatGPT plan's windows on its own loop.
 builder.Services.Configure<InferHub.Shared.Quota.QuotaOptions>(builder.Configuration.GetSection(InferHub.Shared.Quota.QuotaOptions.SectionName));
@@ -542,6 +549,7 @@ app.MapVideoJobEndpoints();
 app.MapAdminEndpoints();
 InferHub.Coordinator.ChatGpt.ChatGptEndpoints.MapChatGptEndpoints(app);
 app.MapQuotaEndpoints();
+app.MapModelAliasEndpoints();
 
 if (vectorStoreEnabled)
 {

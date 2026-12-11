@@ -309,6 +309,25 @@
   </section>
 
   <!--
+    Phase 171. Model names a client may ask for that are not a model, and what answers each now. Hidden until one is configured.
+  -->
+  <section id="aliases-section" hidden>
+    <h2>Model aliases</h2>
+    <div class="table-wrap">
+      <table id="aliases-table">
+        <thead>
+          <tr>
+            <th>Name asked for</th>
+            <th>Models, in order</th>
+            <th>Answered now by</th>
+          </tr>
+        </thead>
+        <tbody id="aliases"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!--
     Phase 150. Text jobs: a chat or a generate submitted to /api/jobs and followed by id. Every client's jobs,
     for an operator: who, which model, how far, on which node - never the request and never the answer.
     Read from /api/admin/jobs every 3 seconds.

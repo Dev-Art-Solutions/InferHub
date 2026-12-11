@@ -121,7 +121,7 @@ public static class OpenAiEndpoints
             return DispatchError(httpContext, outcome);
         }
 
-        httpContext.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        InferenceCore.Announce(httpContext, outcome);
 
         var id = ResponseTranslator.NewCompletionId();
         var created = ResponseTranslator.UnixNow();
@@ -200,7 +200,7 @@ public static class OpenAiEndpoints
             return DispatchError(httpContext, outcome);
         }
 
-        httpContext.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        InferenceCore.Announce(httpContext, outcome);
 
         var id = ResponseTranslator.NewLegacyCompletionId();
         var created = ResponseTranslator.UnixNow();
@@ -296,7 +296,7 @@ public static class OpenAiEndpoints
             metrics.RecordAnthropicRequest();
             return Results.Text(
                 InferHub.Shared.Anthropic.MessagesTranslator.ToModelList(
-                    ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>()).Select(model => model.Name)),
+                    ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>()).Select(model => model.Name)),
                 "application/json");
         }
 
@@ -304,13 +304,13 @@ public static class OpenAiEndpoints
 
         var created = ResponseTranslator.UnixNow();
         var capabilities = CapabilitiesByModel(registry);
-        var models = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>())
+        var models = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>())
             .Select(model => new OpenAiModel(
                 model.Name,
                 created,
                 // Phase 138 D4: a community group says so where a client looks first — it needs X-InferHub-Community: accept.
                 (registry as NodeRegistry)?.IsCommunityGroup?.Invoke(model.Name) == true ? "inferhub-community" : "inferhub",
-                CapabilitiesOf(registry, providers, capabilities, model.Name)))
+                CapabilitiesOf(registry, providers, capabilities, model.Name, services.GetService<ModelNames>())))
             .ToList();
 
         // Phase 104: a picture, voice or transcript model only a cloud provider serves is listed with
@@ -346,7 +346,7 @@ public static class OpenAiEndpoints
         metrics.RecordOpenAiRequest();
 
         var providers = services.GetService<IProviderRegistry>();
-        var match = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>())
+        var match = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>())
             .FirstOrDefault(model => string.Equals(model.Name, id, StringComparison.OrdinalIgnoreCase));
 
         if (match is null)
@@ -364,7 +364,7 @@ public static class OpenAiEndpoints
                 match.Name,
                 ResponseTranslator.UnixNow(),
                 "inferhub",
-                CapabilitiesOf(registry, providers, CapabilitiesByModel(registry), match.Name)),
+                CapabilitiesOf(registry, providers, CapabilitiesByModel(registry), match.Name, services.GetService<ModelNames>())),
             JsonOptions);
     }
 
@@ -377,10 +377,16 @@ public static class OpenAiEndpoints
         INodeRegistry registry,
         IProviderRegistry? providers,
         ILookup<string, string> lookup,
-        string model)
-        => ModelDiscovery.IsProviderOnly(registry, providers, model)
+        string model,
+        ModelNames? names = null)
+    {
+        // Phase 171: an alias can do what the model behind it can.
+        model = names?.StandsFor(model) ?? model;
+
+        return ModelDiscovery.IsProviderOnly(registry, providers, model)
             ? ModelDiscovery.ProviderCapabilities
             : Capabilities(lookup, model);
+    }
 
     /// <summary>
     /// Model → the kinds of work the fleet will actually do with it (phase 40). The registry

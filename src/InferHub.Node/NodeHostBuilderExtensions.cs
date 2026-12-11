@@ -487,6 +487,13 @@ public static class NodeHostBuilderExtensions
                 (message, ex) => sp.GetRequiredService<ILoggerFactory>()
                     .CreateLogger("InferHub.Jobs.Archive")
                     .LogWarning(ex, "{Message}", message)));
+        // Phase 171: the hub's Models:Aliases, for this node's own API.
+        builder.Services.AddOptions<InferHub.Shared.Models.ModelAliasOptions>()
+            .Bind(builder.Configuration.GetSection(InferHub.Shared.Models.ModelAliasOptions.SectionName))
+            .ValidateOnStart();
+        builder.Services.AddSingleton<IValidateOptions<InferHub.Shared.Models.ModelAliasOptions>, LocalApi.LocalModelAliasOptionsValidator>();
+        builder.Services.AddSingleton<LocalApi.LocalModelNames>();
+
         builder.Services.AddSingleton<LocalApi.LocalTextJobRunner>();
         builder.Services.AddHostedService<LocalApi.LocalTextJobSweeper>();
 

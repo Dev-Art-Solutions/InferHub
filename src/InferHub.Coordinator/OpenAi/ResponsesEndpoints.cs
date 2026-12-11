@@ -116,7 +116,7 @@ public static class ResponsesEndpoints
             return OpenAiEndpoints.DispatchError(httpContext, outcome);
         }
 
-        httpContext.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        InferenceCore.Announce(httpContext, outcome);
 
         var id = ResponsesTranslator.NewResponseId();
         var createdAt = ResponseTranslator.UnixNow();

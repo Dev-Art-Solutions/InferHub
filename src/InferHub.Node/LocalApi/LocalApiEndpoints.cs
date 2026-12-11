@@ -420,6 +420,18 @@ public static class LocalApiEndpoints
 
                 await foreach (var chunk in chunks.WithCancellation(httpContext.RequestAborted))
                 {
+                    // Phase 171 D6: a refusal before the first byte is its own 4xx, as the hub answers it.
+                    if (!httpContext.Response.HasStarted
+                        && chunk.Done
+                        && OpenAiSse.TryReadFailure(chunk.ResponseJson, out var failure, out var status)
+                        && status < StatusCodes.Status500InternalServerError)
+                    {
+                        httpContext.Response.StatusCode = status;
+                        httpContext.Response.ContentType = null;
+                        await httpContext.Response.WriteAsJsonAsync(new { error = failure }, JsonOptions, httpContext.RequestAborted);
+                        break;
+                    }
+
                     await httpContext.Response.WriteAsync(
                         OllamaNdjson.Line(chunk.ResponseJson),
                         httpContext.RequestAborted);

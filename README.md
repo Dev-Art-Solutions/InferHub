@@ -4468,6 +4468,42 @@ What is not there, and says so:
 The requests count in `inferhub_gemini_requests_total`. A [solo node](#solo-mode--just-the-node-v35) answers the same
 routes.
 
+## Model aliases (v3.132)
+
+Claude Code asks for `claude-sonnet-…`, the Gemini CLI for `gemini-…`. Write which of your models answers such a name,
+in the coordinator's `appsettings.json`, or in a [solo node's](#solo-mode--just-the-node-v35):
+
+```json
+"Models": {
+  "Aliases": [
+    { "Name": "smart",    "Models": [ "qwen3.8:latest", "llama3.1:8b" ] },
+    { "Name": "claude-*", "Models": [ "qwen3.8:latest" ] }
+  ]
+}
+```
+
+As environment variables: `Models__Aliases__0__Name=smart`, `Models__Aliases__0__Models__0=qwen3.8:latest`.
+
+- **`Name`** is exact, or ends in `*`. An exact name wins over a pattern, and a longer pattern over a shorter one. A
+  name that really is a model is always that model.
+- **`Models`**, first choice first. The next is used only when nobody can serve the one before it; a busy model is
+  waited for as always, and an answer that has begun is never moved. **An embedding uses the first only**: vectors
+  from two models cannot be compared.
+- A **cloud provider's** model may be listed if that provider already maps it. Nothing goes to a cloud otherwise.
+- The answer carries the name that was asked for, and the **`X-InferHub-Model`** header says which model gave it.
+- **Limits and usage are the real model's.** `AllowedModels` names models, not aliases.
+- It covers chat and completions in every dialect, embeddings, text jobs, batches and the MCP tools. Image, audio,
+  video and rerank models, Brio and a collection's embedding model keep their own names.
+- The file is read again when it changes; a section that is wrong stops the start and says which key. Members of a
+  cluster each need the section.
+
+The console shows each alias and what answers it now (`GET /api/admin/model-aliases`), and exact names are in the
+model lists.
+
+**Coding tools.** With `claude-*` and `gemini-*` written down, Claude Code and the Gemini CLI run with no model set.
+**Codex is different:** for an OpenAI model name it sends its tools in a grammar Ollama has no field for, and gets a
+400. Give it an alias OpenAI does not have, `model = "smart"` in its `config.toml`.
+
 ## colibri — a model bigger than your RAM (v3.58)
 
 [colibri](https://github.com/JustVugg/colibri) (Apache-2.0) runs Mixture-of-Experts models that do

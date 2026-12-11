@@ -55,7 +55,7 @@ public static class InferenceEndpoints
     {
         loggerFactory.CreateLogger("InferHub.Coordinator.Endpoints.Tags").LogInformation("Model tags requested");
         return Results.Ok(new OllamaTagsResponse(
-            ModelDiscovery.Merge(registry, services.GetService<IProviderRegistry>(), services.GetService<Cluster.ClusterPeers>()).ToArray()));
+            ModelDiscovery.Merge(registry, services.GetService<IProviderRegistry>(), services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>()).ToArray()));
     }
 
     private static async Task<IResult> HandleEmbedAsync(
@@ -407,7 +407,7 @@ public static class InferenceEndpoints
         }
 
         // Who answered. A request that left the fleet says so, on every response, always.
-        httpContext.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        InferenceCore.Announce(httpContext, outcome);
 
         if (outcome.Stream is { } chunks)
         {

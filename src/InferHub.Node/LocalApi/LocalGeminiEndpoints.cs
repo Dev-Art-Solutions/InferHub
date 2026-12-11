@@ -128,19 +128,19 @@ internal static class LocalGeminiEndpoints
             async () =>
             {
                 var id = GenerateContentTranslator.NewResponseId();
-                var job = new InferenceJob(Guid.NewGuid(), "chat", ollamaJson);
+                var job = await LocalModelNames.JobAsync(httpContext, "chat", ollamaJson, cancellationToken);
 
                 if (stream)
                 {
                     var sse = string.Equals(httpContext.Request.Query["alt"], "sse", StringComparison.OrdinalIgnoreCase);
 
                     return new LocalGeminiStreamResult(
-                        executor.StreamAsync(job, cancellationToken),
+                        job.StreamAsync(executor, cancellationToken),
                         new GenerateContentStream(id, call.Model, call.Thinking, sse),
                         logger);
                 }
 
-                var result = await executor.RunAsync(job, cancellationToken);
+                var result = await job.RunAsync(executor, cancellationToken);
 
                 if (!result.Success)
                 {
@@ -174,7 +174,7 @@ internal static class LocalGeminiEndpoints
 
         httpContext.Response.Headers[LocalApiEndpoints.ServedByHeader] = LocalApiEndpoints.ServedBySolo;
 
-        var result = await executor.RunAsync(new InferenceJob(Guid.NewGuid(), "embed", call.OllamaJson), cancellationToken);
+        var result = await (await LocalModelNames.JobAsync(httpContext, "embed", call.OllamaJson, cancellationToken)).RunAsync(executor, cancellationToken);
 
         if (!result.Success)
         {
@@ -194,9 +194,10 @@ internal static class LocalGeminiEndpoints
     internal static async Task<IResult> ListModelsAsync(
         IInferenceBackend backend,
         IOptions<NodeOptions> nodeOptions,
+        LocalModelNames names,
         CancellationToken cancellationToken)
     {
-        var models = LocalApiEndpoints.VisibleModels(await backend.ListModelsAsync(cancellationToken) ?? [], nodeOptions.Value);
+        var models = names.WithAliases(LocalApiEndpoints.VisibleModels(await backend.ListModelsAsync(cancellationToken) ?? [], nodeOptions.Value));
 
         // A solo node serves every model with every kind it has not switched off (40), so one list of kinds for all.
         var capabilities = LocalOpenAiEndpoints.SoloCapabilities(models, backend.Kinds, nodeOptions.Value);
@@ -210,6 +211,7 @@ internal static class LocalGeminiEndpoints
         string rest,
         IInferenceBackend backend,
         IOptions<NodeOptions> nodeOptions,
+        LocalModelNames names,
         CancellationToken cancellationToken)
     {
         var (name, method) = GenerateContentTranslator.SplitPath(rest);
@@ -219,7 +221,7 @@ internal static class LocalGeminiEndpoints
             return Error($"method not found: GET {GenerateContentTranslator.ModelsPath}/{rest}; it is a POST", StatusCodes.Status404NotFound);
         }
 
-        var models = LocalApiEndpoints.VisibleModels(await backend.ListModelsAsync(cancellationToken) ?? [], nodeOptions.Value);
+        var models = names.WithAliases(LocalApiEndpoints.VisibleModels(await backend.ListModelsAsync(cancellationToken) ?? [], nodeOptions.Value));
         var match = models.FirstOrDefault(model => string.Equals(model.Name, name, StringComparison.OrdinalIgnoreCase));
         var methods = GenerateContentTranslator.MethodsFor(LocalOpenAiEndpoints.SoloCapabilities(models, backend.Kinds, nodeOptions.Value));
 

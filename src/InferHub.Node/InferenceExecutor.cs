@@ -59,6 +59,13 @@ public sealed class InferenceExecutor(
         }
         catch (Exception ex)
         {
+            if (await IsMissingModelAsync(job, ex, cancellationToken))
+            {
+                counted?.Fail("refused");
+                logger.LogInformation("Inference job {JobId} asked for a model this node does not have: {Reason}", job.JobId, ex.Message);
+                return InferenceResult.Refused(job.JobId, ex.Message, 404);
+            }
+
             counted?.Fail("failed");
             logger.LogWarning(ex, "Inference job {JobId} failed", job.JobId);
             return InferenceResult.Failed(job.JobId, ex.Message);
@@ -103,12 +110,14 @@ public sealed class InferenceExecutor(
                     error = ex;
                 }
 
+                int? refused = error is null ? null : RefusalStatus(error) ?? (await IsMissingModelAsync(job, error, cancellationToken) ? 404 : null);
+
                 if (error is not null)
                 {
-                    counted?.Fail(RefusalStatus(error) is null ? "failed" : "refused");
+                    counted?.Fail(refused is null ? "failed" : "refused");
                 }
 
-                if (error is not null && RefusalStatus(error) is { } status)
+                if (error is not null && refused is { } status)
                 {
                     logger.LogInformation("Streaming inference job {JobId} refused ({Status}): {Reason}", job.JobId, status, error.Message);
                     yield return new InferenceChunk(job.JobId, SerializeError(error.Message, status), true);
@@ -233,6 +242,29 @@ public sealed class InferenceExecutor(
     private static string SerializeDone()
     {
         return JsonSerializer.Serialize(new { done = true }, JsonOptions);
+    }
+
+    /// <summary>
+    /// Phase 171 D6: whether a failure is the backend saying it has no such model — its sentence says so <em>and</em> its own
+    /// list agrees. Either alone is a guess: a backend may serve what it does not list, and "not found" may be about a file.
+    /// </summary>
+    private async Task<bool> IsMissingModelAsync(InferenceJob job, Exception ex, CancellationToken cancellationToken)
+    {
+        if (job.Kind is not ("chat" or "generate" or "embed")
+            || !(ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("does not exist", StringComparison.OrdinalIgnoreCase))
+            || Control.NodeActivity.ModelOf(job.RequestJson) is not { Length: > 0 } model)
+        {
+            return false;
+        }
+
+        try
+        {
+            return await backend.ListModelsAsync(cancellationToken) is { } held && !LocalApi.LocalModelNames.Holds(held, model);
+        }
+        catch (Exception listing) when (listing is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

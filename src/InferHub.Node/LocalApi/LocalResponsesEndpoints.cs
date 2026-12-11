@@ -92,25 +92,21 @@ internal static class LocalResponsesEndpoints
             {
                 var id = ResponsesTranslator.NewResponseId();
                 var createdAt = ResponseTranslator.UnixNow();
-                var job = new InferenceJob(Guid.NewGuid(), "chat", ollamaJson);
+                var job = await LocalModelNames.JobAsync(httpContext, "chat", ollamaJson, cancellationToken);
 
                 if (call.Stream)
                 {
                     return new LocalResponsesStreamResult(
-                        executor.StreamAsync(job, cancellationToken),
+                        job.StreamAsync(executor, cancellationToken),
                         new ResponsesStream(id, createdAt, call),
                         logger);
                 }
 
-                var result = await executor.RunAsync(job, cancellationToken);
+                var result = await job.RunAsync(executor, cancellationToken);
 
                 if (!result.Success)
                 {
-                    var status = InferenceResult.HttpStatusOf(result.Status);
-                    return LocalOpenAiEndpoints.Error(new OpenAiRequestException(
-                        NodeErrorText.Readable(result.Error),
-                        status,
-                        status < 500 ? OpenAiErrorTypes.InvalidRequest : OpenAiErrorTypes.ApiError));
+                    return LocalOpenAiEndpoints.JobError(result);
                 }
 
                 var ollama = ResponseTranslator.ParseChat(result.ResponseJson ?? "{}");

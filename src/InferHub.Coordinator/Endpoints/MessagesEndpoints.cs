@@ -106,7 +106,7 @@ public static class MessagesEndpoints
             return Error(outcome.ErrorMessage!, outcome.ErrorStatus!.Value);
         }
 
-        httpContext.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+        InferenceCore.Announce(httpContext, outcome);
 
         var id = MessagesTranslator.NewMessageId();
 

@@ -85,17 +85,17 @@ internal static class LocalMessagesEndpoints
             async () =>
             {
                 var id = MessagesTranslator.NewMessageId();
-                var job = new InferenceJob(Guid.NewGuid(), "chat", ollamaJson);
+                var job = await LocalModelNames.JobAsync(httpContext, "chat", ollamaJson, cancellationToken);
 
                 if (call.Stream)
                 {
                     return new LocalMessagesStreamResult(
-                        executor.StreamAsync(job, cancellationToken),
+                        job.StreamAsync(executor, cancellationToken),
                         new MessagesStream(id, call.Model, call.Thinking),
                         logger);
                 }
 
-                var result = await executor.RunAsync(job, cancellationToken);
+                var result = await job.RunAsync(executor, cancellationToken);
 
                 if (!result.Success)
                 {

@@ -118,6 +118,12 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
                 builder.Services.AddSingleton(peers);
                 builder.Services.AddSingleton<INodeRegistry>(registry);
                 builder.Services.AddSingleton(Jobs(registry));
+                builder.Services.Configure<InferHub.Shared.Models.ModelAliasOptions>(options => options.Aliases =
+                [
+                    new() { Name = "smart", Models = ["nobody-has-it", "peer-model"] },
+                    new() { Name = "near", Models = ["local-model", "peer-model"] }
+                ]);
+                builder.Services.AddSingleton<ModelNames>();
                 builder.Services.AddSingleton(Batches(registry));
                 builder.Services.AddHttpClient(ClusterForwardingMiddleware.ClientName, http => http.Timeout = Timeout.InfiniteTimeSpan);
             },
@@ -193,6 +199,23 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
 
         Assert.Equal("hub-b", response.Headers.GetValues(ClusterForwardingMiddleware.ForwardedToHeader).Single());
         Assert.Equal(path, Assert.Single(seenByB).PathAndQuery);
+    }
+
+    /// <summary>Phase 171: no member lists an alias, so it is looked for as its model — and the body goes on as it came.</summary>
+    [Theory]
+    [InlineData("smart", true)]
+    [InlineData("near", false)]
+    public async Task AnAliasIsPassedOnToTheMemberThatHasItsModel(string alias, bool passedOn)
+    {
+        secondChunk.TrySetResult();
+        using var response = await client.SendAsync(Chat(alias));
+
+        Assert.Equal(passedOn, response.Headers.Contains(ClusterForwardingMiddleware.ForwardedToHeader));
+
+        if (passedOn)
+        {
+            Assert.Contains($"\"{alias}\"", Assert.Single(seenByB).Body);
+        }
     }
 
     [Theory]

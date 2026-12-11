@@ -3,6 +3,7 @@ using InferHub.Coordinator.Auth;
 using InferHub.Coordinator.Observability;
 using InferHub.Coordinator.Services;
 using InferHub.Shared.Contracts;
+using InferHub.Shared.Models;
 
 namespace InferHub.Coordinator.Endpoints;
 
@@ -49,7 +50,8 @@ internal static class InferenceCore
         int? ErrorStatus,
         string? ErrorMessage,
         string ServedBy = ServedByNode,
-        int? RetryAfterSeconds = null)
+        int? RetryAfterSeconds = null,
+        string? Model = null)
     {
         public static DispatchOutcome Streaming(ChannelReader<InferenceChunk> stream)
             => new(stream, null, null, null);
@@ -64,6 +66,25 @@ internal static class InferenceCore
             => new(result.Stream, result.ResponseJson, null, null, result.ServedBy);
 
         public bool IsError => ErrorStatus is not null;
+    }
+
+    /// <summary>
+    /// Who answered, on the response: the fleet or a provider (22 D5), and — phase 171, only when it is not the name the
+    /// caller used — the model that did.
+    /// </summary>
+    internal static void Announce(HttpContext httpContext, DispatchOutcome outcome)
+    {
+        httpContext.Response.Headers[ServedByHeader] = outcome.ServedBy;
+        AnnounceModel(httpContext, outcome.Model);
+    }
+
+    /// <summary>A model name is the operator's text, and a header is ASCII: anything else is percent-encoded.</summary>
+    internal static void AnnounceModel(HttpContext httpContext, string? model)
+    {
+        if (model is not null && !httpContext.Response.HasStarted)
+        {
+            httpContext.Response.Headers[ModelNameJson.Header] = Uri.EscapeDataString(model).Replace("%3A", ":").Replace("%2F", "/");
+        }
     }
 
     /// <summary>
@@ -132,7 +153,8 @@ internal static class InferenceCore
         IRequestQueue Queue,
         PriorityGate? Priority = null,
         string PriorityClass = PriorityClasses.Normal,
-        bool CommunityAccepted = false)
+        bool CommunityAccepted = false,
+        ModelNames? Names = null)
     {
         public static ClientContext From(HttpContext httpContext)
         {
@@ -148,10 +170,15 @@ internal static class InferenceCore
                 gate,
                 gate?.ClassOf(client, httpContext.Request.Headers[PriorityGate.Header].ToString()) ?? PriorityClasses.Normal,
                 // Phase 138 D4: the person sending this prompt accepted that a community group's machines see it.
-                string.Equals(httpContext.Request.Headers[CommunityHeader].ToString().Trim(), "accept", StringComparison.OrdinalIgnoreCase));
+                string.Equals(httpContext.Request.Headers[CommunityHeader].ToString().Trim(), "accept", StringComparison.OrdinalIgnoreCase),
+                services.GetService<ModelNames>());
         }
     }
 
+    /// <summary>
+    /// Phase 171 D2: the name the caller used becomes the model that answers it here, once, before anything else looks at it —
+    /// and the answer is given back under the name the caller used.
+    /// </summary>
     public static async Task<DispatchOutcome> DispatchAsync(
         string kind,
         string rawJson,
@@ -167,6 +194,42 @@ internal static class InferenceCore
         ILogger logger,
         CancellationToken cancellationToken,
         ProviderSteer steer = default)
+    {
+        var served = string.IsNullOrWhiteSpace(model) || context.Names is null
+            ? model
+            : context.Names.Resolve(model, CapabilityKinds.ForJobKind(kind), context.Client, steer.NodeOnly);
+
+        if (string.Equals(served, model, StringComparison.Ordinal))
+        {
+            return await DispatchModelAsync(kind, rawJson, model, stream, conversationKey, context, router, registry, dispatcher, providers, metrics, logger, cancellationToken, steer);
+        }
+
+        var outcome = await DispatchModelAsync(
+            kind, ModelNameJson.Set(rawJson, served!), served, stream, conversationKey, context, router, registry, dispatcher, providers, metrics, logger, cancellationToken, steer);
+
+        return outcome with
+        {
+            Model = served,
+            Stream = outcome.Stream is { } chunks ? new RenamedReader(chunks, model!) : null,
+            ResponseJson = outcome.ResponseJson is { } json ? ModelNameJson.SetIfPresent(json, model!) : null
+        };
+    }
+
+    private static async Task<DispatchOutcome> DispatchModelAsync(
+        string kind,
+        string rawJson,
+        string? model,
+        bool? stream,
+        string? conversationKey,
+        ClientContext context,
+        Services.IRouter router,
+        Services.INodeRegistry registry,
+        IDispatcher dispatcher,
+        IProviderDispatcher providers,
+        Metrics metrics,
+        ILogger logger,
+        CancellationToken cancellationToken,
+        ProviderSteer steer)
     {
         if (string.IsNullOrWhiteSpace(model))
         {

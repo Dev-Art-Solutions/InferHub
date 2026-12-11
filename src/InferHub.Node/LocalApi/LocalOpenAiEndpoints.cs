@@ -109,26 +109,22 @@ internal static class LocalOpenAiEndpoints
             {
                 var id = ResponseTranslator.NewCompletionId();
                 var created = ResponseTranslator.UnixNow();
-                var job = new InferenceJob(Guid.NewGuid(), ChatKind, ollamaJson);
+                var job = await LocalModelNames.JobAsync(httpContext, ChatKind, ollamaJson, cancellationToken);
 
                 if (stream)
                 {
                     var includeUsage = request.StreamOptions?.IncludeUsage ?? false;
                     return new LocalApiEndpoints.LocalSseResult(
-                        executor.StreamAsync(job, cancellationToken),
+                        job.StreamAsync(executor, cancellationToken),
                         new ChatStreamFormatter(id, created, model, includeUsage),
                         logger);
                 }
 
-                var result = await executor.RunAsync(job, cancellationToken);
+                var result = await job.RunAsync(executor, cancellationToken);
 
                 if (!result.Success)
                 {
-                    var status = InferenceResult.HttpStatusOf(result.Status);
-                    return Error(new OpenAiRequestException(
-                        NodeErrorText.Readable(result.Error),
-                        status,
-                        status < 500 ? OpenAiErrorTypes.InvalidRequest : OpenAiErrorTypes.ApiError));
+                    return JobError(result);
                 }
 
                 var ollama = ResponseTranslator.ParseChat(result.ResponseJson ?? "{}");
@@ -187,25 +183,22 @@ internal static class LocalOpenAiEndpoints
             {
                 var id = ResponseTranslator.NewLegacyCompletionId();
                 var created = ResponseTranslator.UnixNow();
-                var job = new InferenceJob(Guid.NewGuid(), GenerateKind, ollamaJson);
+                var job = await LocalModelNames.JobAsync(httpContext, GenerateKind, ollamaJson, cancellationToken);
 
                 if (stream)
                 {
                     var includeUsage = request.StreamOptions?.IncludeUsage ?? false;
                     return new LocalApiEndpoints.LocalSseResult(
-                        executor.StreamAsync(job, cancellationToken),
+                        job.StreamAsync(executor, cancellationToken),
                         new CompletionStreamFormatter(id, created, model, includeUsage),
                         logger);
                 }
 
-                var result = await executor.RunAsync(job, cancellationToken);
+                var result = await job.RunAsync(executor, cancellationToken);
 
                 if (!result.Success)
                 {
-                    return Error(new OpenAiRequestException(
-                        NodeErrorText.Readable(result.Error),
-                        StatusCodes.Status502BadGateway,
-                        OpenAiErrorTypes.ApiError));
+                    return JobError(result);
                 }
 
                 var ollama = ResponseTranslator.ParseGenerate(result.ResponseJson ?? "{}");
@@ -254,16 +247,12 @@ internal static class LocalOpenAiEndpoints
 
         httpContext.Response.Headers[LocalApiEndpoints.ServedByHeader] = LocalApiEndpoints.ServedBySolo;
 
-        var result = await executor.RunAsync(
-            new InferenceJob(Guid.NewGuid(), "embed", ollamaJson),
-            cancellationToken);
+        var result = await (await LocalModelNames.JobAsync(httpContext, "embed", ollamaJson, cancellationToken))
+            .RunAsync(executor, cancellationToken);
 
         if (!result.Success)
         {
-            return Error(new OpenAiRequestException(
-                NodeErrorText.Readable(result.Error),
-                StatusCodes.Status502BadGateway,
-                OpenAiErrorTypes.ApiError));
+            return JobError(result);
         }
 
         var ollama = JsonSerializer.Deserialize<EmbedResponse>(
@@ -287,18 +276,19 @@ internal static class LocalOpenAiEndpoints
         HttpContext httpContext,
         IInferenceBackend backend,
         IOptions<NodeOptions> nodeOptions,
+        LocalModelNames names,
         CancellationToken cancellationToken)
     {
         // Phase 170 D1: google-genai 3.x lists at /v1/models; its key header says which dialect is asking, as on the hub.
         if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
         {
-            return await LocalGeminiEndpoints.ListModelsAsync(backend, nodeOptions, cancellationToken);
+            return await LocalGeminiEndpoints.ListModelsAsync(backend, nodeOptions, names, cancellationToken);
         }
 
         var created = ResponseTranslator.UnixNow();
-        var models = LocalApiEndpoints.VisibleModels(
+        var models = names.WithAliases(LocalApiEndpoints.VisibleModels(
             await backend.ListModelsAsync(cancellationToken) ?? [],
-            nodeOptions.Value);
+            nodeOptions.Value));
 
         // Phase 168: the same path in Anthropic's shape for a caller that says it speaks that dialect, as on the hub.
         if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Anthropic.AnthropicErrors.VersionHeader))
@@ -322,16 +312,17 @@ internal static class LocalOpenAiEndpoints
         string id,
         IInferenceBackend backend,
         IOptions<NodeOptions> nodeOptions,
+        LocalModelNames names,
         CancellationToken cancellationToken)
     {
         if (httpContext.Request.Headers.ContainsKey(InferHub.Shared.Gemini.GenerateContentTranslator.KeyHeader))
         {
-            return await LocalGeminiEndpoints.GetModelAsync(id, backend, nodeOptions, cancellationToken);
+            return await LocalGeminiEndpoints.GetModelAsync(id, backend, nodeOptions, names, cancellationToken);
         }
 
-        var models = LocalApiEndpoints.VisibleModels(
+        var models = names.WithAliases(LocalApiEndpoints.VisibleModels(
             await backend.ListModelsAsync(cancellationToken) ?? [],
-            nodeOptions.Value);
+            nodeOptions.Value));
 
         var match = models.FirstOrDefault(model => string.Equals(model.Name, id, StringComparison.OrdinalIgnoreCase));
 
@@ -417,6 +408,19 @@ internal static class LocalOpenAiEndpoints
                 OpenAiErrorTypes.ApiError,
                 code: "capability_not_served"))
             : null;
+    }
+
+    /// <summary>A failed job in this dialect: its own 4xx when it is the request's fault (100 D3), a missing model the hub's 404 (171 D6), else 502.</summary>
+    internal static IResult JobError(InferenceResult result)
+    {
+        var status = InferenceResult.HttpStatusOf(result.Status);
+        var missing = status == StatusCodes.Status404NotFound;
+
+        return Error(new OpenAiRequestException(
+            NodeErrorText.Readable(result.Error),
+            status,
+            missing ? OpenAiErrorTypes.NotFound : status < 500 ? OpenAiErrorTypes.InvalidRequest : OpenAiErrorTypes.ApiError,
+            code: missing ? "model_not_found" : null));
     }
 
     internal static IResult Saturated(int retryAfterSeconds, string reason)

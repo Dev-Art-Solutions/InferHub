@@ -148,7 +148,7 @@ public sealed class McpTools(ILogger<McpTools> logger)
         var services = context.RequestServices;
         var registry = services.GetRequiredService<INodeRegistry>();
         var providers = services.GetService<IProviderRegistry>();
-        var models = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>());
+        var models = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>());
 
         // What each model can do, from what the nodes declared (40 D2); a model only a provider serves is chat (65 D5).
         var kinds = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
@@ -163,22 +163,26 @@ public sealed class McpTools(ILogger<McpTools> logger)
             }
         }
 
+        var names = services.GetService<ModelNames>();
         var allowed = caller.Client.Limits?.AllowedModels is { Count: > 0 } list ? list : null;
         var rows = new JsonArray();
         var text = new StringBuilder();
 
         foreach (var model in models)
         {
+            // Phase 171: an alias is listed with what the model behind it can do, and hidden where that model is.
+            var served = names?.StandsFor(model.Name) ?? model.Name;
+
             // An allowlist hides what is not on it, as the 404 does (25 D-note): not told what exists but is not for them.
-            if (allowed is not null && !allowed.Any(a => string.Equals(a?.Trim(), model.Name, StringComparison.OrdinalIgnoreCase)))
+            if (allowed is not null && !allowed.Any(a => string.Equals(a?.Trim(), served, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
 
-            var source = ModelDiscovery.IsProviderOnly(registry, providers, model.Name)
+            var source = ModelDiscovery.IsProviderOnly(registry, providers, served)
                 ? "provider"
-                : registry.FindNodesWithModel(model.Name, includeUnserviceable: true).Count > 0 ? "node" : "cluster";
-            var can = kinds.TryGetValue(model.Name, out var set) ? set.ToArray() : source == "node" ? [] : [CapabilityKinds.Chat];
+                : registry.FindNodesWithModel(served, includeUnserviceable: true).Count > 0 ? "node" : "cluster";
+            var can = kinds.TryGetValue(served, out var set) ? set.ToArray() : source == "node" ? [] : [CapabilityKinds.Chat];
 
             if (capability is not null && !can.Contains(capability, StringComparer.OrdinalIgnoreCase))
             {
@@ -291,7 +295,7 @@ public sealed class McpTools(ILogger<McpTools> logger)
         // A call answered as a stream (166 D1) has sent its headers; the tool result carries served_by either way.
         if (!context.Response.HasStarted)
         {
-            context.Response.Headers[InferenceCore.ServedByHeader] = outcome.ServedBy;
+            InferenceCore.Announce(context, outcome);
         }
 
         string? responseJson = outcome.ResponseJson;

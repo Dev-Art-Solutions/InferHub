@@ -598,3 +598,33 @@ send nothing, a rate limit's second embed is a 429 with `Retry-After`, a spent b
 after an answer and after a failure, a full fleet waited out and a bound that ends in the 503, a node that left and a second that
 answered, no second node, a background embed that leaves the last place, an embed counted as its model served), `BatchTests`
 (`AnEmbeddingLineOutsideItsSubmittersAllowlistIsA404AndIsNeverSent`).
+
+### Phase 171 (a name a client knows, answered by a model the fleet has) — load-bearing
+
+`Models:Aliases`, a list of `{ Name, Models }`, read by `ModelAliasTable` (`InferHub.Shared/Models`) on the hub (`ModelNames`) and
+on a solo node (`LocalModelNames`). A list and not a map: configuration reads a `:` in a key as a path, so `"qwen3:8b": […]` would
+silently become something else. Exact beats a pattern, the longest pattern beats a shorter one, `*` only as the last character; a
+section that does not validate stops the start, and an edit that does not keeps the last table that did.
+
+- **D1 — a name that is a model is that model.** Held by any node, even one that cannot take it now, mapped at a provider, or held by
+  a cluster member: never redirected. **Rejected: an alias that wins** — a typo in config would swap the model under clients that
+  asked for it by its own name.
+- **D2 — resolved once, at `InferenceCore.DispatchAsync` (and `EmbedEdge.RunAsync`, and the local API's `LocalJob.JobAsync`); all that
+  follows runs on the real name**: allowlist, budget, routing, a provider's policy, metering, audit. Nothing downstream knows an alias
+  exists. A busy model is waited for as always; the next target is taken only when nobody can serve the one before, and never after
+  dispatch. A job a hub sends a node is never renamed by the node.
+- **D3 — an allowlist is about models, not names.** A target outside the caller's is passed over; with none inside, the name is the
+  404 of a name nobody has. A cloud model answers only where the operator listed it *and* a provider maps it (rule 6's spirit:
+  egress is written down).
+- **D4 — an embedding uses the first target or fails.** Vectors of two models cannot be compared, and a silent second choice would
+  put numbers that mean nothing into an index.
+- **D5 — the answer carries the asked name; `X-InferHub-Model` carries the real one**, set before the first byte and only when they
+  differ. A client that checks the echoed name keeps working, and nobody is misled about what answered.
+- **D6 — a solo node's unknown model is a 404**, as on a hub; it was a 502. Only when the error says so *and* the backend's list
+  lacks the model: either alone is also said by failures that are the server's.
+
+Not aliased: image, audio, video and rerank models, Brio, a collection's embedding model. Members of a cluster need the same section.
+**Found live:** Codex asking for an OpenAI model sends `additional_tools` built round a grammar tool, so it stays 169 D6's 400; it
+works through an alias OpenAI does not have (`model = "smart"`).
+
+Tests: `ModelAliasTableTests` (Shared), `ModelAliasTests` (Mesh), `ClusterForwardingTests` (Coordinator).

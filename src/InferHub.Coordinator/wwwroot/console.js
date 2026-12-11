@@ -1126,6 +1126,28 @@
   document.getElementById("quota-refresh")?.addEventListener("click", () =>
     loadQuota(true).catch(err => toast("Provider limits", err.message, "err")));
 
+  // ------------------------------------------------------------------ model aliases (phase 171)
+
+  const aliasSource = (source) => {
+    const cls = !source ? "pill-err" : source === "unavailable" ? "pill-warn" : "pill-ok";
+    return `<span class="pill ${cls}">${escapeHtml(source ?? "nowhere")}</span>`;
+  };
+
+  const loadAliases = async () => {
+    const res = await fetch("/api/admin/model-aliases", { headers: adminHeaders() });
+    if (!res.ok) return;
+    const rows = (await res.json()).aliases ?? [];
+    document.getElementById("aliases-section").hidden = rows.length === 0;
+    document.getElementById("aliases").innerHTML = rows.map(a => `
+      <tr>
+        <td><code>${escapeHtml(a.name)}</code></td>
+        <td>${a.models.map(m => `<div><code>${escapeHtml(m.model)}</code> ${aliasSource(m.source)}</div>`).join("")}</td>
+        <td>${a.isAModel ? "itself — a model has this name"
+          : a.answeredBy ? `<code>${escapeHtml(a.answeredBy)}</code>`
+            : `<span class="pill pill-err">nothing can now</span>`}</td>
+      </tr>`).join("");
+  };
+
   // ------------------------------------------------------------------ text jobs (phase 150)
 
   const jobPill = (status) => {
@@ -1232,6 +1254,9 @@
     const res = await fetch("/api/admin/jobs", { headers: adminHeaders() });
     if (res.ok) renderJobs(await res.json());
   };
+
+  setInterval(() => loadAliases().catch(() => {}), 10000);
+  loadAliases().catch(() => {});
 
   setInterval(() => loadJobs().catch(() => {}), 3000);
   loadJobs().catch(() => {});

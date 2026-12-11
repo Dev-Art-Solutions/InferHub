@@ -82,14 +82,14 @@ internal static class LocalInferenceEndpoints
             gate,
             async () =>
             {
-                var job = new InferenceJob(Guid.NewGuid(), kind, rawJson);
+                var job = await LocalModelNames.JobAsync(httpContext, kind, rawJson, cancellationToken);
 
                 if (stream)
                 {
-                    return new LocalApiEndpoints.LocalNdjsonResult(executor.StreamAsync(job, cancellationToken));
+                    return new LocalApiEndpoints.LocalNdjsonResult(job.StreamAsync(executor, cancellationToken));
                 }
 
-                var result = await executor.RunAsync(job, cancellationToken);
+                var result = await job.RunAsync(executor, cancellationToken);
 
                 if (!result.Success)
                 {
@@ -126,11 +126,15 @@ internal static class LocalInferenceEndpoints
         var rawJson = await LocalApiEndpoints.ReadBodyAsync(httpContext.Request, cancellationToken);
         httpContext.Response.Headers[LocalApiEndpoints.ServedByHeader] = LocalApiEndpoints.ServedBySolo;
 
-        var result = await executor.RunAsync(new InferenceJob(Guid.NewGuid(), "embed", rawJson), cancellationToken);
+        var job = await LocalModelNames.JobAsync(httpContext, "embed", rawJson, cancellationToken);
+        var result = await job.RunAsync(executor, cancellationToken);
 
-        return result.Success
-            ? Results.Text(result.ResponseJson ?? "{}", "application/json")
-            : Error(StatusCodes.Status502BadGateway, NodeErrorText.Readable(result.Error));
+        if (!result.Success)
+        {
+            return Error(InferenceResult.HttpStatusOf(result.Status), NodeErrorText.Readable(result.Error));
+        }
+
+        return Results.Text(result.ResponseJson ?? "{}", "application/json");
     }
 
     private static async Task<IResult> HandleLegacyEmbeddingsAsync(
@@ -174,13 +178,13 @@ internal static class LocalInferenceEndpoints
 
         httpContext.Response.Headers[LocalApiEndpoints.ServedByHeader] = LocalApiEndpoints.ServedBySolo;
 
-        var result = await executor.RunAsync(
-            new InferenceJob(Guid.NewGuid(), "embed", JsonSerializer.Serialize(modern, LocalApiEndpoints.JsonOptions)),
-            cancellationToken);
+        var result = await (await LocalModelNames.JobAsync(
+                httpContext, "embed", JsonSerializer.Serialize(modern, LocalApiEndpoints.JsonOptions), cancellationToken))
+            .RunAsync(executor, cancellationToken);
 
         if (!result.Success)
         {
-            return Error(StatusCodes.Status502BadGateway, NodeErrorText.Readable(result.Error));
+            return Error(InferenceResult.HttpStatusOf(result.Status), NodeErrorText.Readable(result.Error));
         }
 
         var modernResponse = JsonSerializer.Deserialize<EmbedResponse>(
@@ -200,12 +204,13 @@ internal static class LocalInferenceEndpoints
     private static async Task<IResult> HandleTagsAsync(
         IInferenceBackend backend,
         IOptions<NodeOptions> nodeOptions,
+        LocalModelNames names,
         CancellationToken cancellationToken)
     {
         // Solo renders a list, so "could not ask" and "has none" look the same to a reader here;
         // the distinction matters to the one caller that *reports* an inventory (v3.36.2).
         var models = await backend.ListModelsAsync(cancellationToken) ?? [];
-        var visible = LocalApiEndpoints.VisibleModels(models, nodeOptions.Value);
+        var visible = names.WithAliases(LocalApiEndpoints.VisibleModels(models, nodeOptions.Value));
 
         // Node:Models:Include/Exclude is what this node advertises to a hub, so honouring it here
         // too means the same config produces the same catalogue in both deployment shapes.
