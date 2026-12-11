@@ -437,6 +437,12 @@ internal static class InferenceCore
                 node = router.Route(model, conversationKey, capability: capability) ?? node;
             }
 
+            // Phase 172 D1: demand one more copy of the weights would have met — every node serving the model is busy.
+            if (context.Queue.IsSaturated(model) || FleetSaturation.HasNoFreeSlot(registry, model, capability))
+            {
+                metrics.RecordModelSaturated(model);
+            }
+
             // Every capable node is at its declared cap: wait for a slot, briefly, then say so
             // (phase 25, D5). Nodes that declared no cap are never saturated and never queue.
             // Phase 126 D4: while it waits, it does not go ahead of a higher class waiting for the same model.

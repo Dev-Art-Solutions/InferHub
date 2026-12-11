@@ -49,6 +49,7 @@ public sealed class AutoScalerService(
     Metrics metrics,
     INodeRegistry registry,
     NodeModelToggle toggle,
+    ModelReplicator replicator,
     IConfiguration configuration,
     ILogger<AutoScalerService> logger) : BackgroundService
 {
@@ -97,6 +98,18 @@ public sealed class AutoScalerService(
             {
                 // A bad tick must not take the loop down — the next tick tries again.
                 logger.LogError(ex, "Auto-scaler tick failed");
+            }
+
+            try
+            {
+                if (configuration.GetValue("AutoScaling:Replicate:Enabled", false))
+                {
+                    await TickReplicateAsync(dryRun, stoppingToken);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Auto-scaler replicate tick failed");
             }
 
             try
@@ -186,6 +199,51 @@ public sealed class AutoScalerService(
     }
 
     /// <summary>
+    /// Phase 172: a model every holder of which is busy gets one more copy — a disabled copy already on a disk first
+    /// (76's toggle, D3), else its weights pulled onto a node that agrees (<see cref="ModelReplicator"/>). Then the copies
+    /// this scaler placed and nobody uses are deleted, when <c>RemoveIdleCopies</c> allows (D6).
+    /// </summary>
+    internal async Task TickReplicateAsync(bool dryRun, CancellationToken cancellationToken)
+    {
+        var threshold = configuration.GetValue("AutoScaling:PressureThreshold", DefaultPressureThreshold);
+        var cooldown = GetSeconds("AutoScaling:CooldownMinutes", DefaultCooldown, minutes: true);
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var (model, delta) in replicator.Saturated(threshold))
+        {
+            var inventory = registry.ModelInventory();
+            var snapshots = registry.Snapshot(now).ToDictionary(n => n.NodeId, StringComparer.OrdinalIgnoreCase);
+
+            if (FindScaleOutCandidate(model, inventory, snapshots, cooldown, now) is { } candidate)
+            {
+                var (node, precheck) = candidate;
+
+                if (dryRun)
+                {
+                    logger.LogInformation(
+                        "Auto-scaler (dry-run): would enable '{Model}' on node {NodeId} ({Delta} requests found every holder busy; {Reason})",
+                        model, node.NodeId, delta, precheck.Reason);
+                    continue;
+                }
+
+                var outcome = await toggle.SetEnabledAsync(node, model, enabled: true, force: false, by: ModelReplicator.Actor, cancellationToken);
+
+                if (outcome.Applied)
+                {
+                    lastActionUtc[(node.NodeId, model)] = now;
+                    logger.LogWarning("Auto-scaler enabled '{Model}' on node {NodeId} ({Delta} requests found every holder busy)", model, node.NodeId, delta);
+                    continue;
+                }
+            }
+
+            await replicator.TryPlaceAsync(model, delta, dryRun, cooldown, now, cancellationToken);
+        }
+
+        var idleAfter = GetSeconds("AutoScaling:ScaleIn:IdleMinutes", DefaultIdleMinutes, minutes: true);
+        await replicator.TickRemovalAsync(dryRun, idleAfter, cooldown, now, cancellationToken);
+    }
+
+    /// <summary>
     /// Phase 78: the mirror of <see cref="TickAsync"/> — disables an enabled, routable
     /// <c>(node, model)</c> pair nobody has actually been routed to in a while, as long as at least
     /// one other node still serves that model. Never runs unless <c>AutoScaling:ScaleIn:Enabled</c> is
@@ -229,6 +287,12 @@ public sealed class AutoScalerService(
                     routableNodeCountByModel.TryGetValue(model, out var routableCount);
                     DateTimeOffset? lastAction = lastActionUtc.TryGetValue((node.NodeId, model), out var action) ? action : null;
                     var lastServed = metrics.LastServedUtc(node.NodeId, model);
+
+                    // 172 D7: a copy this scaler placed is idle from when it arrived, not from when the hub started.
+                    if (replicator.PlacedUtc(node.NodeId, model) is { } placed && (lastServed is null || lastServed < placed))
+                    {
+                        lastServed = placed;
+                    }
 
                     if (!ShouldScaleIn(routableCount, lastAction, lastServed, metrics.StartedAtUtc, now, idleAfter, cooldown))
                     {

@@ -288,6 +288,8 @@ builder.Services.AddSingleton<NodeModelToggle>();
 builder.Services.AddSingleton<NodeBackendToggle>();
 builder.Services.AddSingleton<NodeColibriToggle>();
 builder.Services.AddSingleton<NodeStrataToggle>();
+// Phase 172: AutoScaling:Replicate — one more copy of a busy model's weights, on a node whose owner agrees.
+builder.Services.AddSingleton<ModelReplicator>();
 builder.Services.AddHostedService<AutoScalerService>();
 
 // Phase 77. A standby for a node-owned collection, so it survives its owning node's permanent loss.

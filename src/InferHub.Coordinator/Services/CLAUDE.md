@@ -628,3 +628,38 @@ Not aliased: image, audio, video and rerank models, Brio, a collection's embeddi
 works through an alias OpenAI does not have (`model = "smart"`).
 
 Tests: `ModelAliasTableTests` (Shared), `ModelAliasTests` (Mesh), `ClusterForwardingTests` (Coordinator).
+
+### Phase 172 (the weights follow the demand: one more copy of a busy model, on a node whose owner agrees) — load-bearing
+
+`AutoScaling:Replicate` (off), ticked by phase 76's `AutoScalerService` (so `AutoScaling:Enabled` and `DryRun` gate it too);
+the work is `ModelReplicator`. 76 named the pull it would not make "a separate, riskier feature"; this is that feature, bounded.
+
+- **D1 — the signal is demand a copy would have met: a request that found every node serving its model busy.**
+  `Metrics.RecordModelSaturated`, in `InferenceCore.DispatchAsync` once a node is chosen: the model is at its declared cap
+  (`Queue.IsSaturated`) or no holder has a free slot (`FleetSaturation.HasNoFreeSlot`). Read as a per-tick delta against
+  `PressureThreshold`, like 76's counter. **Rejected: 76's capability-unavailable count** — it measures a disabled copy, not
+  a full one. **Rejected: a model nobody holds** — a 404 is a name, and a caller must not be able to make the fleet download
+  whatever it types. Embeddings are not counted (167's dispatcher waits on its own).
+- **D2 — only a model the operator listed is ever copied.** `Models`, exact or a prefix ending in `*`, matched as Ollama
+  resolves names (`:latest`). Empty copies nothing. **Rejected: every model** — a pull costs a disk and a network for minutes.
+- **D3 — a copy already on a disk before a copy over the network.** A saturated model first gets 76's toggle on a node that
+  holds it disabled; only then a pull. A candidate is uncordoned, healthy, unthrottled, not paused, manages models, holds no
+  copy and runs no pull of ours; least busy first. Bounded by `MaxReplicas` (copies on disk plus pulls running) and
+  `MaxConcurrentPulls` fleet-wide (default 1).
+- **D4 — the node's owner decides, by the question their app asks.** The scaler sends 120's `install` (link = the model,
+  engine = `Replicate:Engine`, default `ollama`, never `force`) and sends the pull the node agreed to. So
+  `Node:Management:AllowFromHub`, `MaxModelGiB`, `KeepFreeGiB` and the fit estimate all apply, judged by the node. A node
+  older than 3.81 cannot be asked and is skipped. **Rejected: a raw phase-26 pull** — it reads none of the owner's terms, and
+  the hub knows nothing about the node's free disk. A refusal costs that (node, model) the cooldown, and the next node is asked.
+- **D5 — a copy under another name is no copy.** If the node would install a different name, nothing is pulled: the fleet would
+  route nothing new to it. A pull that never reports its end (node gone, or past `PullTimeoutMinutes`) stops holding a place.
+- **D6 — the scaler deletes only what it placed, and never the last copy that serves.** With `RemoveIdleCopies`, a placed copy
+  that served nothing for `ScaleIn:IdleMinutes` is deleted while another node still serves the model. What it placed is kept in
+  memory only: **a restart turns every copy it made into an ordinary one, which it then never deletes.** **Rejected: persisting
+  the record** — deleting weights on the strength of a file that outlived the fleet it described is the worse failure.
+- **D7 — a placed copy is idle from when it arrived.** Scale-in (78) and removal count idleness from the later of the last
+  answer and the arrival, or a fresh copy on a long-running hub would be disabled at once.
+
+Seen in `GET /api/admin/autoscaling` (settings, pulls running, copies placed, the last 50 decisions with a reason each) and the
+audit log (`model.replicate:*`, `model.remove-copy:*`, actor `auto-scaler`). Not a console panel. Each cluster member scales the
+nodes connected to it. Tests: `ModelReplicatorTests` (Coordinator).

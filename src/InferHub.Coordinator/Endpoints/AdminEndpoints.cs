@@ -262,6 +262,12 @@ public static class AdminEndpoints
             ILoggerFactory loggerFactory, CancellationToken cancellationToken) =>
             await EnsureModelAsync(model, replicas ?? 1, context, registry, commands, audit, loggerFactory, cancellationToken));
 
+        // Phase 172: what the auto-scaler is doing about weights — its pulls, the copies it placed, its last decisions.
+        group.MapGet("/autoscaling", (ModelReplicator replicator, IConfiguration configuration) =>
+            Results.Ok(replicator.Snapshot(
+                configuration.GetValue("AutoScaling:Enabled", false),
+                configuration.GetValue("AutoScaling:DryRun", true))));
+
         // Node profiles (phase 43). The hub says what a node should be doing; the node clamps it
         // against its own configuration and reports what it refused. Admin key only, like every
         // route in this group.

@@ -43,6 +43,9 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
     /// <summary>Per-model count for <see cref="RecordCapabilityUnavailable"/> (phase 76).</summary>
     private readonly ConcurrentDictionary<string, ModelCounter> perModelCapabilityUnavailable = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Per-model count for <see cref="RecordModelSaturated"/> (phase 172).</summary>
+    private readonly ConcurrentDictionary<string, ModelCounter> perModelSaturated = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Per-(node, model) last-served timestamp for <see cref="RecordModelServed"/> (phase 78).</summary>
     private readonly ConcurrentDictionary<(string NodeId, string Model), DateTimeOffset> perNodeModelLastServed = new();
 
@@ -169,6 +172,24 @@ public sealed class Metrics : InferHub.Shared.Vector.IRetrievalMetrics
     /// <summary>Cumulative per-model counts for <see cref="RecordCapabilityUnavailable"/>, since process start.</summary>
     public IReadOnlyDictionary<string, long> CapabilityUnavailableByModel() =>
         perModelCapabilityUnavailable.ToDictionary(
+            pair => pair.Key,
+            pair => Volatile.Read(ref pair.Value.Count),
+            StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Phase 172: a request for <paramref name="model"/> found every node that serves it busy — at its declared cap or with
+    /// no free slot — before it was dispatched. It still runs (it waits, or queues in an engine); this counts the demand
+    /// that one more copy of the weights would have met, which is what <c>AutoScaling:Replicate</c> reads.
+    /// </summary>
+    public void RecordModelSaturated(string model)
+    {
+        var counter = perModelSaturated.GetOrAdd(model, _ => new ModelCounter());
+        Interlocked.Increment(ref counter.Count);
+    }
+
+    /// <summary>Cumulative per-model counts for <see cref="RecordModelSaturated"/>, since process start.</summary>
+    public IReadOnlyDictionary<string, long> ModelSaturatedByModel() =>
+        perModelSaturated.ToDictionary(
             pair => pair.Key,
             pair => Volatile.Read(ref pair.Value.Count),
             StringComparer.OrdinalIgnoreCase);

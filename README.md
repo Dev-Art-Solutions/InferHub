@@ -7371,6 +7371,39 @@ toggled again in either direction inside the window, and both respect `AutoScali
 No console panel and no new endpoint for either direction — the audit log (actor `auto-scaler`) and
 `GET /api/admin/nodes` are how an operator sees what it decided.
 
+### One more copy of a busy model's weights (v3.133)
+
+The two directions above move a model that is already on a disk. `AutoScaling:Replicate` puts the weights of a busy
+model on **one more node**, and takes them away again when nobody uses them:
+
+```jsonc
+"AutoScaling": {
+  "Enabled": true, "DryRun": false, "PressureThreshold": 5,
+  "Replicate": {
+    "Enabled": true,
+    "Models": [ "qwen2.5:*", "llama3.1:8b" ],  // only these are ever copied; empty copies nothing
+    "MaxReplicas": 3,                         // copies on disk, plus pulls running
+    "MaxConcurrentPulls": 1,                  // across the whole fleet
+    "Engine": "ollama",
+    "RemoveIdleCopies": true,                 // delete a copy it placed after ScaleIn:IdleMinutes unused
+    "PullTimeoutMinutes": 120
+  }
+}
+```
+
+- **The signal** is a request that found every node serving its model busy — at its cap, or with no free slot. When
+  `PressureThreshold` of them arrive within one tick, the model wants another copy.
+- **A copy already on a disk comes first**: a node holding it disabled gets it enabled, as in scale-out.
+- **Otherwise the node's owner decides.** The coordinator asks the least busy node without a copy the same question
+  as the console's *Check fit → Install*, and sends the pull only if that node says yes. A node whose owner has not
+  set `Node:Management:AllowFromHub`, or whose `MaxModelGiB` or `KeepFreeGiB` the model would break, or where the
+  model does not fit, refuses and is left alone for `CooldownMinutes`. The next node is asked.
+- **It removes only what it placed**, and never the last copy that still serves. Copies it placed are remembered
+  until the coordinator restarts; after that they are ordinary copies and stay.
+
+`GET /api/admin/autoscaling` shows the settings, the pulls running, the copies placed and the last 50 decisions,
+each with its reason. The audit log has `model.replicate:<model>` and `model.remove-copy:<model>` by `auto-scaler`.
+
 ## Conversations & routing
 
 InferHub stores **no conversation content**. Clients send the full message history on every
