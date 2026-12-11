@@ -61,3 +61,8 @@ Tests: 3 413 passed, 83 skipped.
   CLI went on without it.
 - An alias answered by a cloud provider, and by another member of a cluster, were covered by tests, not run live.
 - Image, audio, video and rerank models, Brio, and a collection's embedding model are not aliased.
+
+## Checked on the published images
+
+`/app` of `inferhub-coordinator` and `inferhub-node` 3.132.0 (revision 1857746), run with a real Ollama: all 27 checks
+passed on a coordinator with one node and on a solo node, and Codex answered with `model = "smart"`.
