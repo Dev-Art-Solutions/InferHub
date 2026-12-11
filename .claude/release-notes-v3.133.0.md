@@ -59,6 +59,11 @@ From source: a coordinator and two nodes, each over its own CPU-only Ollama. Onl
 - With `AllowFromHub=false` on the second node, the next burst was answered with the owner's reason and nothing
   was pulled.
 
+**The published images.** The `/app` of `inferhub-coordinator:3.133.0` and `inferhub-node:3.133.0` was taken
+from GHCR (revision `59db845`) and run natively in the same setup. It went the same way: five requests found the
+holder busy, the second node installed the model in 10 s and took requests, and the copy was deleted two idle
+minutes later.
+
 Tests: 3 431 passed, 83 skipped.
 
 ## Not established
