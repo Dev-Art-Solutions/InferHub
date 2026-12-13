@@ -497,6 +497,24 @@ public static class NodeHostBuilderExtensions
         builder.Services.AddSingleton<LocalApi.LocalTextJobRunner>();
         builder.Services.AddHostedService<LocalApi.LocalTextJobSweeper>();
 
+        // Phase 173: batches on a solo node — the hub's Batches: section, its check (no postgres here), its archive, its book.
+        builder.Services.AddOptions<InferHub.Shared.Batches.BatchesOptions>()
+            .Bind(builder.Configuration.GetSection(InferHub.Shared.Batches.BatchesOptions.SectionName))
+            .ValidateOnStart();
+        builder.Services.AddSingleton<IValidateOptions<InferHub.Shared.Batches.BatchesOptions>, LocalApi.LocalBatchesOptionsValidator>();
+        builder.Services.AddSingleton<InferHub.Shared.Batches.IBatchArchive>(sp =>
+        {
+            var batches = sp.GetRequiredService<IOptions<InferHub.Shared.Batches.BatchesOptions>>().Value;
+
+            return InferHub.Shared.Batches.BatchPersistence.Normalise(batches.Persistence) == InferHub.Shared.Batches.BatchPersistence.File
+                ? new InferHub.Shared.Batches.FileBatchArchive(batches.DataDirectory, (message, ex) => sp.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("InferHub.Batches.Archive")
+                    .LogWarning(ex, "{Message}", message))
+                : InferHub.Shared.Batches.NoBatchArchive.Instance;
+        });
+        builder.Services.AddSingleton<LocalApi.LocalBatchRunner>();
+        builder.Services.AddHostedService<LocalApi.LocalBatchSweeper>();
+
         var node = builder.Configuration
             .GetSection(NodeOptions.SectionName)
             .Get<NodeOptions>() ?? new NodeOptions();

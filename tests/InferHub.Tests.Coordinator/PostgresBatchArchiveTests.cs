@@ -1,3 +1,4 @@
+using InferHub.Shared.Batches;
 using System.Text;
 using InferHub.Coordinator.Cluster;
 using InferHub.Coordinator.Services;

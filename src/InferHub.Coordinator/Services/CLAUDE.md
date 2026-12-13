@@ -663,3 +663,32 @@ the work is `ModelReplicator`. 76 named the pull it would not make "a separate, 
 Seen in `GET /api/admin/autoscaling` (settings, pulls running, copies placed, the last 50 decisions with a reason each) and the
 audit log (`model.replicate:*`, `model.remove-copy:*`, actor `auto-scaler`). Not a console panel. Each cluster member scales the
 nodes connected to it. Tests: `ModelReplicatorTests` (Coordinator).
+
+### Phase 173 (a batch runs on a node of its own: OpenAI's Batch API with no coordinator) — load-bearing
+
+`/v1/files` and `/v1/batches` on a solo node (`LocalApi:Enabled`), by `LocalBatchRunner` + `LocalBatchEndpoints` in
+`src/InferHub.Node/LocalApi/`. 159 did this for text jobs; this is the same move for 161/162.
+
+- **D1 — the book moved into `src/InferHub.Shared/Batches/`; each host keeps only what sends a line.** `BatchBook` holds the
+  files, the batches, the parse, the run loop, the window, the output and error files, the sweep, 162's restore and 162 D4's
+  adoption; a `BatchLineSender` delegate answers one line `(status, body, retryAfter)`. The hub's `BatchRegistry` keeps its API
+  and sends through `InferenceCore`/`EmbedEdge` (entering the batch's organisation and attribution per line, where it used to be
+  per batch — same flow, smaller scope); the node's sends through its `InferenceExecutor`. Options, `FileBatchArchive` and the
+  vocabulary moved with it; `PostgresBatchArchive` and the endpoints stayed. Shared stays dependency-free: plain options with
+  `Problems()`, `info`/`warn` delegates, int statuses. The sentences that named "the hub" name the host (`"node"` on a node);
+  the code `hub_restarted` is the same on both, as 159's is. **Rejected: a smaller second copy in the node** — two copies of the
+  error file's order and of `hub_restarted` drift the day one is amended (159 D1's reason).
+- **D2 — a full node is waited out, as a full fleet is.** A line that finds the slot gate (37 D9) or the resource cap (82) full
+  is a 503 with that gate's `Retry-After`, which 161 D2's loop already waits out until the window ends. **Rejected: failing the
+  line `server_busy`** — a batch is "whenever you can", and a busy laptop is the normal case. The node's executor answers a
+  cancelled call with a failed result where the hub's dispatch throws, so the runner throws on a cancelled token: a cancel, the
+  window or the node's stop is never written as the line's answer (a test caught exactly that: `batch_cancelled` came out a 502).
+- **D3 — the wire is one: `BatchWire`.** The file object, the batch object, the list page and both error bodies are rendered
+  there for both hosts. The multipart form is read by each host (ASP.NET's `MultipartReader` is not Shared's to use); what each
+  hands the book is the same three values.
+- **D4 — `Batches:Persistence=file` on a node is the hub's `FileBatchArchive`** under `Batches:DataDirectory` (images:
+  `/data/batches`); `postgres` fails the node's start-up naming the key. No priority (126), organisations (130) or providers on
+  the node; `Batches:Priority` is read by the hub only. No admin listing (37 D5): `GET /v1/batches` already lists every batch.
+
+Tests: `SoloBatchTests` (Mesh); the hub's `BatchTests`, `BatchArchiveTests`, `PostgresBatchArchiveTests`, `BatchMeshTests`
+unchanged in meaning.

@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace InferHub.Coordinator.Services;
+namespace InferHub.Shared.Batches;
 
 /// <summary>
 /// Phase 162: a batch that outlives its hub — <c>Batches:Persistence</c>, rule 4's twelfth exception widened to the

@@ -18,8 +18,8 @@ namespace InferHub.Coordinator.OpenAi;
 /// </summary>
 public static class BatchEndpoints
 {
-    // OpenAI's objects carry snake_case names and nulls; they are written as they are spelled here.
-    private static readonly JsonSerializerOptions Wire = new();
+    // OpenAI's objects carry snake_case names and nulls; they are written as they are spelled (173 D3: BatchWire).
+    private static readonly JsonSerializerOptions Wire = BatchWire.Json;
 
     public static IEndpointRouteBuilder MapBatchEndpoints(this IEndpointRouteBuilder app)
     {
@@ -60,18 +60,7 @@ public static class BatchEndpoints
                 return off;
             }
 
-            var all = batches.BatchesOf(ClientOf(http));
-            var start = after is null ? 0 : all.ToList().FindIndex(b => b.Id == after) + 1;
-            var page = all.Skip(start).Take(Math.Clamp(limit ?? 20, 1, 100)).ToArray();
-
-            return Json(new
-            {
-                @object = "list",
-                data = page.Select(b => BatchObject(b)).ToArray(),
-                first_id = page.FirstOrDefault()?.Id,
-                last_id = page.LastOrDefault()?.Id,
-                has_more = start + page.Length < all.Count
-            });
+            return Json(BatchWire.BatchList(batches.BatchesOf(ClientOf(http)), limit, after));
         });
         app.MapGet("/v1/batches/{id}", (string id, HttpContext http, BatchRegistry batches) =>
             Off(batches) ?? (batches.Lookup(id, ClientOf(http)) switch
@@ -135,18 +124,8 @@ public static class BatchEndpoints
         return Error(503, $"batch '{id}' runs on cluster member '{member}', which did not answer just now; ask again", "batch_id", "batch_elsewhere");
     }
 
-    private static IResult Error(int status, string message, string? param = null, string? code = null)
-    {
-        var type = status switch
-        {
-            404 => OpenAiErrorTypes.NotFound,
-            429 => OpenAiErrorTypes.RateLimit,
-            < 500 => OpenAiErrorTypes.InvalidRequest,
-            _ => OpenAiErrorTypes.ApiError
-        };
-
-        return Results.Json(OpenAiErrorEnvelope.Create(message, type, code, param), new JsonSerializerOptions(JsonSerializerDefaults.Web), statusCode: status);
-    }
+    private static IResult Error(int status, string message, string? param = null, string? code = null) =>
+        Results.Json(BatchWire.Error(status, message, param, code), BatchWire.ErrorJson, statusCode: status);
 
     private static IResult Refused(HttpContext http, BatchRefusal refusal)
     {
@@ -298,57 +277,8 @@ public static class BatchEndpoints
         return refusal is not null ? Refused(http, refusal) : Json(BatchObject(batch!));
     }
 
-    private static object FileObject(BatchFile file, BatchRegistry batches) => new
-    {
-        id = file.Id,
-        @object = "file",
-        bytes = file.Bytes.Length,
-        created_at = file.CreatedAt.ToUnixTimeSeconds(),
-        expires_at = batches.ExpiresAt(file).ToUnixTimeSeconds(),
-        filename = file.Filename,
-        purpose = file.Purpose,
-        status = "processed",
-        status_details = (string?)null
-    };
+    private static object FileObject(BatchFile file, BatchRegistry batches) => BatchWire.FileObject(file, batches.ExpiresAt(file));
 
-    /// <summary>OpenAI's batch object, nulls included — the SDKs' typed models read every field.</summary>
-    internal static object BatchObject(Batch batch, bool withClient = false)
-    {
-        static long? Unix(DateTimeOffset? at) => at?.ToUnixTimeSeconds();
-
-        var fields = new Dictionary<string, object?>
-        {
-            ["id"] = batch.Id,
-            ["object"] = "batch",
-            ["endpoint"] = batch.Endpoint,
-            ["errors"] = batch.Errors.Count == 0 ? null : new
-            {
-                @object = "list",
-                data = batch.Errors.Select(e => new { code = e.Code, message = e.Message, param = e.Param, line = e.Line }).ToArray()
-            },
-            ["input_file_id"] = batch.InputFileId,
-            ["completion_window"] = BatchVocabulary.Window,
-            ["status"] = batch.Status,
-            ["output_file_id"] = batch.OutputFileId,
-            ["error_file_id"] = batch.ErrorFileId,
-            ["created_at"] = Unix(batch.CreatedAt),
-            ["in_progress_at"] = Unix(batch.InProgressAt),
-            ["expires_at"] = Unix(batch.ExpiresAt),
-            ["finalizing_at"] = Unix(batch.FinalizingAt),
-            ["completed_at"] = Unix(batch.CompletedAt),
-            ["failed_at"] = Unix(batch.FailedAt),
-            ["expired_at"] = Unix(batch.ExpiredAt),
-            ["cancelling_at"] = Unix(batch.CancellingAt),
-            ["cancelled_at"] = Unix(batch.CancelledAt),
-            ["request_counts"] = new { total = batch.Total, completed = batch.CompletedCount, failed = batch.FailedCount },
-            ["metadata"] = batch.Metadata
-        };
-
-        if (withClient)
-        {
-            fields["client"] = batch.ClientId;
-        }
-
-        return fields;
-    }
+    /// <summary>OpenAI's batch object (173 D3: <see cref="BatchWire.BatchObject"/>, one rendering for the hub and a solo node).</summary>
+    internal static object BatchObject(Batch batch, bool withClient = false) => BatchWire.BatchObject(batch, withClient);
 }

@@ -76,6 +76,7 @@ public static class LocalApiEndpoints
 
         app.MapLocalInferenceEndpoints();
         app.MapLocalJobEndpoints();
+        app.MapLocalBatchEndpoints();
         app.MapLocalOpenAiEndpoints();
         app.MapLocalMessagesEndpoints();
         app.MapLocalResponsesEndpoints();

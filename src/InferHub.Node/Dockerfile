@@ -104,8 +104,9 @@ ENV Tools__ScratchDirectory=/data/tools/scratch
 # content. Inert unless Images__Jobs__Persistence=file; with it on, a finished picture lives here
 # for Images__Jobs__RetentionSeconds and is unlinked the moment it is delivered or expires.
 ENV Images__Jobs__DataDirectory=/data/images
-# Phase 159: a solo node's text jobs, inert unless Jobs__Persistence=file.
+# Phase 159: a solo node's text jobs, inert unless Jobs__Persistence=file; 173: its batches, unless Batches__Persistence=file.
 ENV Jobs__DataDirectory=/data/jobs
+ENV Batches__DataDirectory=/data/batches
 
 USER app
 

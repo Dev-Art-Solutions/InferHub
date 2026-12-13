@@ -1,3 +1,4 @@
+using InferHub.Shared.Batches;
 using System.Text;
 using System.Text.Json;
 using InferHub.Coordinator.Cluster;

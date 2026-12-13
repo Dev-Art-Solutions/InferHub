@@ -15,3 +15,7 @@ global using InferHub.Shared.Vector.Qdrant;
 // InferHub.Shared.Postgres project (a separate project from InferHub.Shared itself — see that
 // project's csproj comment). `PostgresBootstrapper` stayed behind in InferHub.Coordinator.Vector.Postgres.
 global using InferHub.Shared.Postgres;
+
+// Phase 173 moved the batch book (options, vocabulary, Batch, the archive, BatchBook) the same way, so a solo node runs the
+// hub's own; BatchRegistry, the Postgres archive and the endpoints stayed behind.
+global using InferHub.Shared.Batches;

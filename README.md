@@ -1820,6 +1820,28 @@ kept — never a line), and `/metrics` carries `inferhub_batches{status}`, `infe
 | `Batches:Persistence` | `none` | `file` or `postgres`; an unknown value fails startup |
 | `Batches:DataDirectory` | `./data/batches` | where `file` keeps them |
 
+#### Batches on a node with no coordinator (v3.134+)
+
+A node in solo mode (`LocalApi:Enabled=true`) answers `/v1/files` and `/v1/batches` itself, so the same OpenAI SDK script
+runs a file of prompts on a laptop overnight with no hub at all:
+
+```python
+client = OpenAI(base_url="http://localhost:5081/v1", api_key="your-local-key")
+f = client.files.create(file=open("prompts.jsonl", "rb"), purpose="batch")
+b = client.batches.create(input_file_id=f.id, endpoint="/v1/chat/completions", completion_window="24h")
+```
+
+It is the coordinator's own code, moved into the shared library: the same objects, statuses, errors, caps, window, output
+and error files, and `Batches:Persistence=file` with the same rules (the node images keep them under `/data/batches`; a
+batch a restart caught ends `failed` with `hub_restarted` and the answers it had, and the prompts are never written).
+What differs on a node:
+
+- **Lines run on the node's own engine**, `Batches:Parallel` at a time. When `Node:MaxConcurrency` or the node's resource
+  cap says "not now", a line waits and tries again until the window ends — a busy node is never written as a failure.
+- **One owner.** Every file and batch on the box belongs to the same caller; `GET /v1/batches` lists them all, and there
+  is no `/api/admin/batches`. No priority classes, organisations or providers, and `postgres` persistence fails startup.
+- The `Batches:` section is the coordinator's, with the same defaults; `Batches:Priority` is read by a hub only.
+
 ### A long context kept on the card, in RAM and on disk (v3.106+)
 
 A model with a big context can hold a whole book, a codebase or months of notes. The cost is time: the first time a model reads
