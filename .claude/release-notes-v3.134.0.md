@@ -57,6 +57,14 @@ From source: a solo node over its own CPU-only Ollama (`qwen2.5:0.5b`, `all-mini
 - A graceful stop is covered by a test over the real composition root: the line in the engine is left unanswered and
   the next process ends it `hub_restarted`.
 
+**The published image.** `ghcr.io/dev-art-solutions/inferhub-node:3.134.0` (revision `45d721f`, with
+`Batches__DataDirectory=/data/batches` set in the image) ran as a container in solo mode over the same CPU-only
+Ollama, the batch directory mounted from the host. The same SDK check passed: chat with the unknown model's `404` in
+the error file, embeddings, the bad file, the cancel. Then a six-line batch was stopped gracefully (`docker stop`)
+after two answers: the node logged the batch as left for the restart, and after `docker start` it read `failed`,
+`hub_restarted`, "2 of 6 requests were answered", two lines in the output file and four `hub_restarted` lines in the
+error file. No prompt text was in the mounted directory.
+
 Tests: 3 438 passed, 83 skipped (Shared, Coordinator, Node, Mesh, Desktop). The coordinator's batch tests ran unchanged in meaning, the Postgres archive tests too (against
 a throwaway `postgres:16`, 12 passed).
 
