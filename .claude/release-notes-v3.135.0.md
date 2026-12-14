@@ -52,6 +52,10 @@ names swapped:
 time — 768-dimension vectors written against a 384-dimension collection (`400`s), a partial document, `500`s — and the
 reranker ran a chat on `smollm:135m` for it.
 
+**The published images.** `ghcr.io/dev-art-solutions/inferhub-coordinator:3.135.0` and `inferhub-node:3.135.0`
+(revision `1dfd8cb`), `/app` taken from GHCR and run natively over the same Ollama with a fresh vector store: the same
+script, 13 of 13.
+
 Tests: 3 455 passed, 83 skipped (Shared, Coordinator, Node, Mesh, Desktop).
 
 ## Not established
