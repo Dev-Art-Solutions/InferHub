@@ -47,6 +47,9 @@ public static class SearchEndpoints
         IVectorStore store,
         RetrievalPipeline pipeline,
         NodeCorpusDispatcher corpora,
+        HttpContext context,
+        Microsoft.Extensions.Options.IOptions<VectorStoreOptions> vectorOptions,
+        Microsoft.Extensions.Options.IOptions<InferHub.Shared.Ingestion.IngestionOptions> ingestionOptions,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(query.Query))
@@ -59,11 +62,26 @@ public static class SearchEndpoints
             return Results.Json(new { error = $"invalid mode '{query.Mode}'; expected vector, keyword or hybrid" }, JsonOptions, statusCode: StatusCodes.Status400BadRequest);
         }
 
+        // Phase 174 D3: the model a search reranks with is run beside the request, and answers to the key's allowlist. One
+        // outside it is dropped, which is what a model nobody holds already did: the order is kept, nothing says why.
+        var client = BearerApiKeyMiddleware.ClientOf(context);
+        query = query with { Model = Services.ModelAllowlist.Allows(client, query.Model) ? query.Model : null };
+
         // Phase-44 D5. A node-owned collection is searched on its owner, through the owner's copy of
         // the same shared pipeline — so the mode, the k clamping, the fusion and the rerank fallback
         // are the ones this endpoint has always described, run one hop away.
         if (corpora.IsNodeOwned(collection))
         {
+            // 174 D4: the owner embeds the query itself, so the hub's dispatcher never sees the model; it is asked here, and
+            // refused as the hub's own pipeline refuses a model nobody holds (Retrieval:OnMissing).
+            if (!Services.ModelAllowlist.MayEmbed(client, query.EmbeddingModel, vectorOptions.Value, ingestionOptions.Value))
+            {
+                var refusal = new NoEmbeddingNodeException(query.EmbeddingModel!).Message;
+                return string.Equals(vectorOptions.Value.Retrieval.OnMissing, "error", StringComparison.OrdinalIgnoreCase)
+                    ? Results.Json(new { error = refusal }, JsonOptions, statusCode: StatusCodes.Status424FailedDependency)
+                    : Results.Json(new SearchResponse(collection, query.Mode ?? "vector", []), JsonOptions);
+            }
+
             try
             {
                 var remote = await corpora.SearchAsync(

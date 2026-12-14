@@ -16,7 +16,8 @@ public sealed class EmbeddingDispatcher(
     ILogger<EmbeddingDispatcher> logger,
     IRequestQueue? queue = null,
     PriorityGate? priority = null,
-    Metrics? metrics = null) : IEmbeddingDispatcher
+    Metrics? metrics = null,
+    IOptions<InferHub.Shared.Ingestion.IngestionOptions>? ingestion = null) : IEmbeddingDispatcher
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -27,6 +28,18 @@ public sealed class EmbeddingDispatcher(
     {
         var model = ResolveModel(rawJson, modelOverride)
             ?? throw new InvalidOperationException("embed request is missing 'model'");
+
+        var client = Caller();
+
+        // Phase 174 D1: every embed the hub makes passes here — a vector upsert's text, an ingestion's chunks, the query of a
+        // search or of a chat's retrieval — so the key's allowlist is asked here, once, for all of them. Outside it is the
+        // exception of a model nobody holds, so each route answers with the bytes it gives for one (25 D4). The operator's
+        // defaults answer every key (D2). The edge (167) has already admitted the routes that take embeds themselves.
+        if (!ModelAllowlist.MayEmbed(client, model, options.Value, ingestion?.Value))
+        {
+            logger.LogInformation("Embed for model {Model} refused: outside the allowlist of client {ClientId}", model, client.Id);
+            throw new NoEmbeddingNodeException(model);
+        }
 
         var node = Route(model) ?? throw new NoEmbeddingNodeException(model);
 
@@ -111,15 +124,17 @@ public sealed class EmbeddingDispatcher(
         // fleet" true without threading a client id through four call chains. Attribution
         // comes from the request that triggered the work; fleet work with no request behind
         // it (none exists today) would meter as anonymous.
-        // Phase 161: a batch line has no request behind it; the batch says whose it is.
-        var client = EmbeddingAttribution.Client
-            ?? (httpContextAccessor.HttpContext is { } httpContext
-                ? Auth.BearerApiKeyMiddleware.ClientOf(httpContext)
-                : Auth.ResolvedClient.Anonymous);
         usage.RecordEmbedResponse(client, model, responseJson);
 
         return responseJson;
     }
+
+    /// <summary>Whose embed this is. Phase 161: a batch line has no request behind it; the batch says whose it is.</summary>
+    private Auth.ResolvedClient Caller() =>
+        EmbeddingAttribution.Client
+            ?? (httpContextAccessor.HttpContext is { } httpContext
+                ? Auth.BearerApiKeyMiddleware.ClientOf(httpContext)
+                : Auth.ResolvedClient.Anonymous);
 
     public async Task<float[]> EmbedSingleAsync(string text, string? model, CancellationToken cancellationToken)
     {

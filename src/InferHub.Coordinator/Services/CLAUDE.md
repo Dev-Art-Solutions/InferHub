@@ -692,3 +692,40 @@ nodes connected to it. Tests: `ModelReplicatorTests` (Coordinator).
 
 Tests: `SoloBatchTests` (Mesh); the hub's `BatchTests`, `BatchArchiveTests`, `PostgresBatchArchiveTests`, `BatchMeshTests`
 unchanged in meaning.
+
+### Phase 174 (a model named for retrieval answers to the key's list) — load-bearing
+
+167 D1 named the gap: ingestion's chunks and `/api/vector`'s text upsert and query were "scoped by collection, still open to
+any embedding model" — and so were `/search`'s `embeddingModel`, federated retrieval's, a chat's `X-InferHub-Retrieve-Model`,
+and the chat model `/search` hands the LLM reranker (`model` with `rerank: true`), which ran a chat on any model the fleet
+held. A key limited to `["llama3"]` could make the fleet run all of them. Code: `Services/ModelAllowlist.cs`,
+`EmbeddingDispatcher.DispatchEmbedAsync`, and the node-owned branches of `SearchEndpoints`, `FederatedRetrievalEndpoints`,
+`IngestionEndpoints`.
+
+- **D1, load-bearing — the embedding check is in the dispatcher, because every hub embed passes there.** The caller is
+  `EmbeddingAttribution.Client`, else the request's client (the same lookup the meter always used, now made before the
+  dispatch). Outside the list throws `NoEmbeddingNodeException(model)` before routing, so every route — the three vector
+  routes, ingestion, search, federated, a chat's retrieval, the MCP tools through their sub-requests — answers with the bytes
+  it already gives for a model nobody holds (25 D4), and nothing is sent. It is an allowlist check only: no lease, no
+  budget, so 167 D1 (a chat's retrieval is not admitted twice) stands. **Rejected: a check per route** — seven places to keep
+  true, and the eighth route would be the hole.
+- **D2 — the operator's choices answer every key.** `VectorStore:DefaultEmbeddingModel` and `Ingestion:EmbeddingModel` pass
+  for any client, named or not: a collection's vectors come from them whoever asked, and a key limited to its chat models
+  must still search the collections 31 gave it. **Rejected: checking the default too** — it breaks every existing RAG key,
+  for a model the key did not choose. The edge (167) still admits `/api/embed` with the default against the list, as before.
+- **D3 — a rerank model outside the list is dropped, as one nobody holds is.** `/search` and `/api/retrieve/federated` set
+  `model` to null before the pipeline; `LlmReranker` then uses `Retrieval:RerankModel` or keeps the order — what it did for a
+  model no node holds. Not a 404: a search with a reranker it cannot have is still a search.
+- **D4 — a node-owned collection is asked at the hub, before the owner is.** The owner embeds with its own engine, so the
+  dispatcher never sees the model. Ingest → `404` in `NoEmbeddingNodeException`'s sentence; search → what the hub's pipeline
+  gives for a model nobody holds (`Retrieval:OnMissing`: `424` with that sentence, or no hits); federated → `unavailable`
+  (or `ok`, 0). Given for any model outside the list, held or not. Not byte-identical to the owner's own answer for an
+  unknown model (that answer is the node's); it tells nothing about what the fleet holds.
+
+**Not done, named:** a solo node (no keys with limits there); aliases on the retrieval routes (171: a collection's
+embedding model is not aliased); budgets and rate limits on ingestion and `/api/vector` — they are metered (the meter at the
+funnel) but not admitted.
+
+Tests: `RetrievalAllowlistTests` (Coordinator — five routes outside the list give the bytes of a model nobody holds and send
+nothing, the same routes on the list embed, the default for a limited key, the rerank model dropped, a node-owned ingest,
+search and federated corpus refused before the owner is asked, the dispatcher's refusal and its two operator defaults).

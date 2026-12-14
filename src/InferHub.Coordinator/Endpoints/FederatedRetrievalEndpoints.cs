@@ -40,6 +40,8 @@ public static class FederatedRetrievalEndpoints
         IVectorStore store,
         RetrievalPipeline pipeline,
         NodeCorpusDispatcher corpora,
+        Microsoft.Extensions.Options.IOptions<VectorStoreOptions> vectorOptions,
+        Microsoft.Extensions.Options.IOptions<InferHub.Shared.Ingestion.IngestionOptions> ingestionOptions,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(query.Query))
@@ -68,12 +70,20 @@ public static class FederatedRetrievalEndpoints
             return Error(StatusCodes.Status400BadRequest, $"collections names {names.Length}; the fan-out ceiling is {MaxCollections}");
         }
 
+        // Phase 174 D3, as on /search: a rerank model outside the key's allowlist is dropped, as one nobody holds is.
+        var client = BearerApiKeyMiddleware.ClientOf(context);
+        query = query with { Model = Services.ModelAllowlist.Allows(client, query.Model) ? query.Model : null };
+
+        // 174 D4: a node-owned corpus embeds the query on its owner, so the hub asks the allowlist for it here.
+        var ownerMayEmbed = Services.ModelAllowlist.MayEmbed(client, query.EmbeddingModel, vectorOptions.Value, ingestionOptions.Value);
+        var onMissingIsError = string.Equals(vectorOptions.Value.Retrieval.OnMissing, "error", StringComparison.OrdinalIgnoreCase);
+
         var k = query.K is > 0 ? query.K.Value : DefaultK;
         var perCollectionK = query.PerCollectionK is > 0 ? query.PerCollectionK.Value : k;
         var maxWait = TimeSpan.FromMilliseconds(query.MaxWaitMs is > 0 ? query.MaxWaitMs.Value : DefaultMaxWaitMs);
 
         var results = await Task.WhenAll(names.Select(name => SearchOneAsync(
-            name, query, perCollectionK, maxWait, store, pipeline, corpora, context, cancellationToken)));
+            name, query, perCollectionK, maxWait, store, pipeline, corpora, context, ownerMayEmbed, onMissingIsError, cancellationToken)));
 
         var fused = FuseAcrossCollections(results, k);
         var sources = results
@@ -98,6 +108,8 @@ public static class FederatedRetrievalEndpoints
         RetrievalPipeline pipeline,
         NodeCorpusDispatcher corpora,
         HttpContext context,
+        bool ownerMayEmbed,
+        bool onMissingIsError,
         CancellationToken cancellationToken)
     {
         // 31 D3's principle, applied per name instead of per route: the check runs before the store or
@@ -118,6 +130,14 @@ public static class FederatedRetrievalEndpoints
 
             if (corpora.IsNodeOwned(collection))
             {
+                // 174 D4: refused as the hub's pipeline refuses a model nobody holds — unavailable, or nothing found.
+                if (!ownerMayEmbed)
+                {
+                    return onMissingIsError
+                        ? CollectionResult.Empty(collection, "unavailable", ElapsedMs(started))
+                        : new CollectionResult(collection, [], new FederatedSourceResult(collection, "ok", 0, ElapsedMs(started)));
+                }
+
                 matches = await corpora.SearchAsync(
                     new CorpusSearchJob(collection, query.Query!, k, query.Mode, query.Rerank, query.Model, query.EmbeddingModel),
                     perTargetCts.Token);

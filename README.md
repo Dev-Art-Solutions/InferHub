@@ -5822,9 +5822,26 @@ embed with any model on the fleet, and a spent `TokensPerDay` refused nothing. *
 - When its node leaves, it is sent once more to another node that holds the model.
 - A model whose only holders cannot answer now (a dead backend, a paused node) is a `503` naming why, not a `404`.
 
-The embeddings the hub makes for you inside another request are not checked a second time: the query of a chat with
-[inline retrieval](#retrieval-augmented-inference) belongs to that chat. Document ingestion and `/api/vector` text upserts are scoped by
-collection and are not checked against `AllowedModels`.
+The embeddings the hub makes for you inside another request are not admitted a second time: the query of a chat with
+[inline retrieval](#retrieval-augmented-inference) belongs to that chat.
+
+**A model named for retrieval answers to the list too (v3.135+).** Until v3.135 a client limited to `["llama3"]` could
+still make the fleet run any embedding model by naming it where a collection is read or written. Now the model is checked
+against `AllowedModels` wherever it is named:
+
+| Where the model is named | Outside `AllowedModels` |
+|---|---|
+| `model` of `/api/vector/{collection}/upsert`, `/query`, `/retrieve` (with `text`) | the route's answer for a model nobody holds |
+| `model` of a document ingest (`/api/collections/{collection}/documents`) | the same |
+| `embeddingModel` of `/api/collections/{collection}/search` and `/api/retrieve/federated` | the same, per collection |
+| `X-InferHub-Retrieve-Model` on a chat with inline retrieval | the same as for a model nobody holds (`Retrieval:OnMissing`) |
+| `model` of a search with `rerank: true` (the model that reranks) | dropped: the order is kept, as when nobody holds it |
+
+The answer is byte-for-byte the one for a model the fleet does not have, so a key never learns what is on the fleet
+beyond its list. **The operator's own choices answer every key:** `VectorStore:DefaultEmbeddingModel` and
+`Ingestion:EmbeddingModel` are used for any client, named or not — a key limited to its chat models still searches and
+fills the collections it was given. A collection a node owns embeds on that node; the hub asks the list before sending it
+anything. Clients with no `AllowedModels` see no change.
 
 **Usage accounting.** Every completed request is metered per client and per model — requests,
 prompt tokens, completion tokens, and whether it was served by [cloud burst](#cloud-burst-v24)

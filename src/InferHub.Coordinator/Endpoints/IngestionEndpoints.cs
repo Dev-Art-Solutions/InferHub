@@ -5,7 +5,10 @@ using InferHub.Coordinator.Auth;
 using InferHub.Coordinator.Ingestion;
 using InferHub.Coordinator.Services;
 using InferHub.Coordinator.Vector;
+using InferHub.Shared.Ingestion;
+using InferHub.Shared.Vector;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Options;
 
 namespace InferHub.Coordinator.Endpoints;
 
@@ -53,6 +56,8 @@ public static class IngestionEndpoints
         HttpContext context,
         IngestionPipeline pipeline,
         NodeCorpusDispatcher corpora,
+        IOptions<VectorStoreOptions> vectorOptions,
+        IOptions<IngestionOptions> ingestionOptions,
         CancellationToken cancellationToken)
     {
         var http = context.Request;
@@ -89,6 +94,14 @@ public static class IngestionEndpoints
                 if (IsPdf(request))
                 {
                     return Error(StatusCodes.Status415UnsupportedMediaType, NodeOwnedPdfRefusal);
+                }
+
+                // Phase 174 D4: the owner embeds the chunks, so the hub's dispatcher never sees the model; the key's allowlist
+                // is asked here, before a byte is sent, and the refusal is the sentence of a model nobody holds — given for any
+                // model outside the list, held or not, so it tells nobody what the fleet has.
+                if (!ModelAllowlist.MayEmbed(BearerApiKeyMiddleware.ClientOf(context), request.EmbeddingModel, vectorOptions.Value, ingestionOptions.Value))
+                {
+                    return Error(StatusCodes.Status404NotFound, new NoEmbeddingNodeException(request.EmbeddingModel!).Message);
                 }
 
                 result = await corpora.IngestAsync(collection, request, cancellationToken);
