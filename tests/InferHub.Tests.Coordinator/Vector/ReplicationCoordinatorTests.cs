@@ -61,6 +61,24 @@ public class ReplicationCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task ACommunityNodeIsNeverGivenAReplica()
+    {
+        // Phase 175 D2: it is another owner's machine, and a replica is the operator's data.
+        var registry = new NodeRegistry();
+        UpsertNode(registry, "conn-a", "node-a");
+        registry.Upsert("conn-s", new NodeRegistration("stranger", "stranger", "http://x/", "3.136.0",
+            Community: new InferHub.Shared.Community.NodeCommunity(null)), DateTimeOffset.UtcNow);
+
+        var subject = NewSubject(registry, replicationFactor: 2, out var store, out var hub);
+        await store.CreateCollectionAsync("docs", dimension: 2, distance: "cosine");
+        await store.UpsertAsync("docs", new VectorUpsert("a", [1f, 0f]));
+        await subject.RecomputeAsync("docs");
+
+        Assert.Equal(["conn-a"], subject.Holders("docs"));
+        Assert.Single(hub.Sends, s => s.Method == "AssignVectorReplica");
+    }
+
+    [Fact]
     public async Task UpsertAfterPlacementFansOutToHolders()
     {
         var registry = new NodeRegistry();

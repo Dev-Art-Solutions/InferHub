@@ -15,7 +15,8 @@ public sealed class Dispatcher(
     ThroughputTracker throughput,
     IOptions<DispatcherOptions> options,
     ILogger<Dispatcher> logger,
-    ShardContribution? contribution = null) : IDispatcher, IToolDispatcher
+    ShardContribution? contribution = null,
+    Community.CommunityMeter? community = null) : IDispatcher, IToolDispatcher
 {
     private readonly ConcurrentDictionary<Guid, PendingResult<InferenceResult>> pendingResults = new();
     private readonly ConcurrentDictionary<Guid, PendingStream<InferenceChunk>> pendingStreams = new();
@@ -82,7 +83,7 @@ public sealed class Dispatcher(
         var deadline = DispatchDeadlineScope.Current ?? options.Value.DeadlineFor(job);
         var model = ModelOf(job);
         var tcs = new TaskCompletionSource<InferenceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pending = new PendingResult<InferenceResult>(node.ConnectionId, node.NodeId, tcs, model);
+        var pending = new PendingResult<InferenceResult>(node.ConnectionId, node.NodeId, tcs, model, community?.Begin(node, job, model));
 
         if (!pendingResults.TryAdd(job.JobId, pending))
         {
@@ -148,6 +149,7 @@ public sealed class Dispatcher(
         var watch = JobWatch.Current;
         pending.Watch = watch;
         watch?.Dispatched(node);
+        pending.Earning = community?.Begin(node, job, pending.Model);
 
         registry.IncrementInFlight(node.ConnectionId, pending.Model);
         metrics.RecordRequestStart(node.NodeId);
@@ -329,6 +331,8 @@ public sealed class Dispatcher(
             throughput.RecordFromResponse(pending.NodeId, result.ResponseJson);
             // Phase 148 D1: a group's answer credits every worker its head lists.
             contribution?.RecordTokens(pending.NodeId, pending.Model, result.ResponseJson);
+            // Phase 175: once, because the pending entry was just removed — a second result for this job found none.
+            pending.Earning?.Finish(result.ResponseJson);
         }
         else
         {
@@ -386,9 +390,14 @@ public sealed class Dispatcher(
             metrics.RecordRequestComplete(completed.NodeId);
             throughput.RecordFromResponse(completed.NodeId, chunk.ResponseJson);
             contribution?.RecordTokens(completed.NodeId, completed.Model, chunk.ResponseJson);
+            completed.Earning?.Finish(chunk.ResponseJson);
             completed.CancellationRegistration.Dispose();
             completed.Channel.Writer.TryComplete();
             logger.LogInformation("Completed streaming job {JobId}", chunk.JobId);
+        }
+        else if (!chunk.Done)
+        {
+            pending.Earning?.Saw(chunk.ResponseJson);
         }
 
         return written;
@@ -653,7 +662,8 @@ public sealed class Dispatcher(
         string ConnectionId,
         string NodeId,
         TaskCompletionSource<T> Completion,
-        string? Model = null);
+        string? Model = null,
+        Community.CommunityWork? Earning = null);
 
     private sealed class PendingStream<T>(string connectionId, string nodeId, Channel<T> channel, string? model = null)
     {
@@ -670,6 +680,9 @@ public sealed class Dispatcher(
         public CancellationTokenRegistration CancellationRegistration { get; set; }
 
         public JobWatch? Watch { get; set; }
+
+        /// <summary>Phase 175: set when a community node answers this, for an account.</summary>
+        public Community.CommunityWork? Earning { get; set; }
 
         public TaskCompletionSource<bool> StreamReady { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

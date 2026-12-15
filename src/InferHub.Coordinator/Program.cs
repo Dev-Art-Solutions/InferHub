@@ -228,6 +228,15 @@ builder.Services.AddOptions<UsageOptions>()
 builder.Services.AddSingleton<IValidateOptions<UsageOptions>, UsageOptionsValidator>();
 builder.Services.AddSingleton<AdmissionControl>();
 builder.Services.AddSingleton<UsageMeter>();
+// Phase 175. Points for the machines that answer for others — off by default. Consent (the middleware below) does not depend on it.
+builder.Services.AddOptions<InferHub.Coordinator.Community.CommunityOptions>()
+    .Bind(builder.Configuration.GetSection(InferHub.Coordinator.Community.CommunityOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<InferHub.Coordinator.Community.CommunityOptions>, InferHub.Coordinator.Community.CommunityOptionsValidator>();
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<InferHub.Coordinator.Community.PointsBook>(sp, sp.GetService<TimeProvider>() ?? TimeProvider.System));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<InferHub.Coordinator.Community.PointsBook>());
+builder.Services.AddSingleton<InferHub.Coordinator.Community.CommunityMeter>();
+
 // Phase 130. Organisations and the grants between them — off by default: every client reaches every node, as before.
 builder.Services.AddOptions<OrganisationOptions>()
     .Bind(builder.Configuration.GetSection(OrganisationOptions.SectionName))
@@ -467,6 +476,9 @@ app.UseMiddleware<BearerApiKeyMiddleware>();
 
 // Phase 130. After the key guards: a client's request runs in its organisation, and sees only the nodes it may use.
 app.UseMiddleware<OrganisationMiddleware>();
+
+// Phase 175 D1: whether this request may go to machines of other owners — its own word, or no.
+app.UseMiddleware<InferHub.Coordinator.Community.CommunityConsentMiddleware>();
 
 // After the two auth guards, before anything routes: a standby refuses work but still answers
 // health, status and /metrics, so an operator can see what the standby thinks it is.

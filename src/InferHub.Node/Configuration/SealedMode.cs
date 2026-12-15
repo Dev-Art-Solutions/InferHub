@@ -224,6 +224,12 @@ public static class SealedMode
             doors.Add($"Node:Shards:Community joins groups with other owners' machines, which see what passes through. {why} shares only within its own private groups.");
         }
 
+        // Phase 175: the same for whole requests — a community node answers for people nobody here knows.
+        if (configuration.GetValue<bool>("Node:Community:Enabled"))
+        {
+            doors.Add($"Node:Community:Enabled answers requests of people outside this network. {why} works for its own network only.");
+        }
+
         foreach (var provider in configuration.GetSection("CloudMedia:Providers").GetChildren())
         {
             if (provider.GetValue("Enabled", true) && !IsLocal(provider["BaseUrl"]))

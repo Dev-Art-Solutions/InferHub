@@ -75,8 +75,23 @@ public sealed class NodeOptions
     /// </summary>
     public string? Organisation { get; set; }
 
+    /// <summary>Phase 175: this machine answers for people its owner does not know, and earns points for it. Off by default.</summary>
+    public NodeCommunityOptions Community { get; set; } = new();
+
     /// <summary>Phase 128: how a sealed node checks that the machine itself reaches nothing outside. Read only while sealed.</summary>
     public EgressOptions Egress { get; set; } = new();
+}
+
+/// <summary>
+/// <c>Node:Community</c> (phase 175). On, the coordinator sends this node only requests whose senders accepted that machines of
+/// other owners see them, and keeps none of its own data here. Not <c>Node:Shards:Community</c>, which lends memory to a group.
+/// </summary>
+public sealed class NodeCommunityOptions
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>Whose the points are: the account another machine of the same person shows. Empty: one made here, with its key.</summary>
+    public string? Account { get; set; }
 }
 
 /// <summary>

@@ -65,7 +65,10 @@ public sealed record NodeRegistration(
     /// Phase 130. The organisation this node says it belongs to (<c>Node:Organisation</c>). A coordinator that issued the
     /// node a certificate uses the organisation it recorded instead, so a certified node cannot claim another. Null: the
     /// coordinator's home organisation, or a node before v3.90.
-    string? Organisation = null);
+    string? Organisation = null,
+    /// Phase 175. Set when the node works for the community (<c>Node:Community</c>): it is sent only requests whose sender
+    /// accepted that, and earns for the account in it. Null: the operator's own node, or one before v3.136.
+    InferHub.Shared.Community.NodeCommunity? Community = null);
 
 /// <summary>
 /// One row of a node's on-disk vector replica inventory, reported at registration so the

@@ -319,6 +319,8 @@ public sealed class NodeRegistry : INodeRegistry
         return nodes
             .Values
             .Where(entry => !entry.Cordoned
+                // Phase 175 D1: a member forwards a request without knowing what its sender accepted, so it is not told of these.
+                && entry.Registration.Community is null
                 && entry.Backend is null or BackendHealth.Healthy
                 && entry.ResourceThrottled is not true
                 && entry.Sharing is not { Paused: true })
@@ -403,6 +405,11 @@ public sealed class NodeRegistry : INodeRegistry
                 && (capability is null
                     ? pair.Value.Models.Any(candidate => ModelNamesMatch(candidate.Name, model))
                     : NodeCapabilityResolver.Provides(pair.Value.Capabilities, capability, model))
+                // Phase 175 D1, load-bearing: a community node answers only a request whose sender accepted that, and only work that
+                // has a rate. Asking who HOLDS a model (includeUnserviceable) sends nobody anything, so it still sees them.
+                && (includeUnserviceable
+                    || pair.Value.Registration.Community is null
+                    || (Community.CommunityConsent.Accepted && Community.CommunityMeter.Pays(capability)))
                 // Phase 130 D3: last, so a refusal is counted only for a node that could otherwise have served.
                 && (OrganisationScope.Current is not { } organisation
                     || organisation.Allows(pair.Value.Registration.Organisation, model, capability)))
@@ -415,6 +422,13 @@ public sealed class NodeRegistry : INodeRegistry
             .ThenBy(node => node.NodeId, StringComparer.OrdinalIgnoreCase)
             .ThenBy(node => node.ConnectionId, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    /// <summary>Phase 175 D1: some node holds this model and every one that does is a community node.</summary>
+    public bool HeldOnlyByCommunity(string model)
+    {
+        var holders = nodes.Values.Where(entry => !entry.Cordoned && entry.Models.Any(held => ModelNamesMatch(held.Name, model))).ToArray();
+        return holders.Length > 0 && holders.All(entry => entry.Registration.Community is not null);
     }
 
     public int IncrementInFlight(string connectionId)
@@ -592,7 +606,8 @@ public sealed class NodeRegistry : INodeRegistry
             entry.Sharing,
             entry.Registration.Management,
             entry.Registration.Sealed,
-            entry.Registration.Organisation);
+            entry.Registration.Organisation,
+            entry.Registration.Community);
     }
 
     /// <summary>

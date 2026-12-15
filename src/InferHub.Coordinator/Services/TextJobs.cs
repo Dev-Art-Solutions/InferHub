@@ -208,6 +208,8 @@ public sealed class TextJobRegistry(
             progress => job.NodeReported(progress, clock.GetUtcNow()));
 
         using var inOrganisation = OrganisationScope.Enter(organisation);
+        // Phase 175 D1: what the submitter accepted, not what this flow happened to carry.
+        using var consent = Community.CommunityConsent.Enter(context.CommunityAccepted);
         using var watched = JobWatch.Enter(watch);
 
         try

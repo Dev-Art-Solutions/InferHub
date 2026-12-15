@@ -142,6 +142,12 @@ internal static class InferenceCore
             causes.Add("not sharing now");
         }
 
+        // Phase 175: the operator's own are down or paused, and the others are waiting for the sender's word.
+        if (!Community.CommunityConsent.Accepted && snapshots.Any(s => s.Community is not null))
+        {
+            causes.Add($"on community nodes, which need {CommunityHeader}: accept");
+        }
+
         return ($"every node holding model '{model}' cannot take it now ({string.Join(", ", causes)})", CapabilityRetryAfterSeconds);
     }
 
@@ -170,7 +176,7 @@ internal static class InferenceCore
                 gate,
                 gate?.ClassOf(client, httpContext.Request.Headers[PriorityGate.Header].ToString()) ?? PriorityClasses.Normal,
                 // Phase 138 D4: the person sending this prompt accepted that a community group's machines see it.
-                string.Equals(httpContext.Request.Headers[CommunityHeader].ToString().Trim(), "accept", StringComparison.OrdinalIgnoreCase),
+                Community.CommunityConsent.SaidBy(httpContext),
                 services.GetService<ModelNames>());
         }
     }
@@ -363,6 +369,12 @@ internal static class InferenceCore
 
                 if (holders > 0 && registry.FindNodesWithModel(model).Count == 0)
                 {
+                    // Phase 175 D1: nobody is down — the sender has not said it may leave the operator's machines.
+                    if (!context.CommunityAccepted && (registry as Services.NodeRegistry)?.HeldOnlyByCommunity(model) == true)
+                    {
+                        return DispatchOutcome.Failure(StatusCodes.Status403Forbidden, Community.CommunityConsent.Refusal(model));
+                    }
+
                     // Phase 116: "unserviceable" is three different answers — an unhealthy backend
                     // (69), a box over its own cap (82), and a node its owner paused (113/116: idle,
                     // paused, outside its sharing hours, its day's allowance used). Naming only the

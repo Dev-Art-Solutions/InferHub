@@ -182,7 +182,8 @@ public sealed class ReplicationCoordinator : IHostedService, IDisposable
         {
             var nodes = _registry.Snapshot(DateTimeOffset.UtcNow);
             var ordered = nodes
-                .Where(n => !n.Cordoned)
+                // Phase 175 D2: a community node is another owner's machine; a replica is the operator's data.
+                .Where(n => !n.Cordoned && n.Community is null)
                 .OrderBy(n => n.LocalInFlight)
                 .ThenBy(n => n.NodeId, StringComparer.Ordinal)
                 .Select(n => new NodeCandidate(n.ConnectionId, n.NodeId, n.LocalInFlight))

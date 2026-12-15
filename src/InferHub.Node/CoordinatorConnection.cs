@@ -48,7 +48,8 @@ public sealed class CoordinatorConnection(
     Control.NodeJobBoard? jobBoard = null,
     Backends.Shards.ShardTunnel? shardTunnel = null,
     Backends.Shards.ShardGroupHost? shardGroups = null,
-    Backends.Shards.ShardSeeder? shardSeeds = null) : IAsyncDisposable
+    Backends.Shards.ShardSeeder? shardSeeds = null,
+    Community.CommunityAccount? community = null) : IAsyncDisposable
 {
     /// <summary>
     /// Phase 97's catalogue report, one per engine that has a catalogue (99): each has its own hub
@@ -1192,9 +1193,12 @@ public sealed class CoordinatorConnection(
             Management: management?.Terms(),
             // Phase 122: said, so the hub can show it and warn when its relay is off.
             Sealed: node.Sealed ? true : null,
-            Organisation: string.IsNullOrWhiteSpace(node.Organisation) ? null : node.Organisation.Trim());
+            Organisation: string.IsNullOrWhiteSpace(node.Organisation) ? null : node.Organisation.Trim(),
+            // Phase 175: the account and nothing else; its key stays on this machine.
+            Community: community is { Enabled: true } ? new InferHub.Shared.Community.NodeCommunity(community.Account) : null);
 
         await connection.InvokeAsync("Register", registration, cancellationToken);
+        nextStanding = default; // a coordinator that came back may be a newer one
         await RequestProfileAsync(cancellationToken);
         await ReportModelsAsync(cancellationToken);
         // Phase 101. Here as well as on the model loop, which returns early when the backend cannot list —
@@ -1434,6 +1438,32 @@ public sealed class CoordinatorConnection(
             gpuArbiter?.Snapshot());
 
         await connection.InvokeAsync("Heartbeat", heartbeat, cancellationToken);
+        await AskStandingAsync(connection, cancellationToken);
+    }
+
+    private DateTimeOffset nextStanding;
+
+    /// <summary>Phase 175: what this node's account has earned, for its owner to see in <c>/api/control/status</c>.</summary>
+    private async Task AskStandingAsync(HubConnection hub, CancellationToken cancellationToken)
+    {
+        if (community is not { Enabled: true } || DateTimeOffset.UtcNow < nextStanding)
+        {
+            return;
+        }
+
+        nextStanding = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(Math.Min(30, coordinator.HeartbeatInterval.TotalSeconds * 3));
+
+        try
+        {
+            community.Standing = await hub.InvokeAsync<InferHub.Shared.Community.CommunityStanding>("CommunityStanding", cancellationToken);
+        }
+        catch (Microsoft.AspNetCore.SignalR.HubException ex)
+        {
+            // A coordinator before 3.136 has no such method, and would also send this node anybody's request: said, once an hour.
+            community.Standing = null;
+            nextStanding = DateTimeOffset.UtcNow + TimeSpan.FromHours(1);
+            logger.LogWarning("The coordinator does not keep community points ({Error}). Before 3.136 it does not ask senders' consent either", ex.Message);
+        }
     }
 
     private async Task RunJobAsync(InferenceJob job, CancellationTokenSource jobCts)

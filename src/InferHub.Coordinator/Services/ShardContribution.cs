@@ -154,6 +154,27 @@ public sealed class ShardContribution : BackgroundService
         }
     }
 
+    /// <summary>Phase 175 D6: each worker of the running group <paramref name="model"/> that <paramref name="nodeId"/> heads and its part of an
+    /// answer, by layers (D2) — or null when that is no group of its.</summary>
+    public IReadOnlyList<(string NodeId, decimal Share)>? SharesOf(string nodeId, string model)
+    {
+        if (shards.Of(nodeId)?.Groups?.FirstOrDefault(g => g.State == ShardGroupState.Running
+                && string.Equals(g.Name, model.Trim(), StringComparison.OrdinalIgnoreCase)
+                && g.Layers is { Count: > 0 }) is not { } group)
+        {
+            return null;
+        }
+
+        var nodes = registry.Snapshot(time.GetUtcNow());
+        var layers = group.Layers!;
+        var total = layers.Sum(l => Math.Max(0, l.Count));
+
+        lock (gate)
+        {
+            return layers.Select(l => (Resolve(l.Name, nodes), total > 0 ? (decimal)Math.Max(0, l.Count) / total : 1m / layers.Count)).ToArray();
+        }
+    }
+
     /// <summary>For <c>GET /api/admin/shards/contribution</c>: every node that offers or has given, most given first.</summary>
     public ContributionReport Report()
     {

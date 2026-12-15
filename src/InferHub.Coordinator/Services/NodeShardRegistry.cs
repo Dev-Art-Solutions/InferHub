@@ -529,7 +529,8 @@ public sealed class ShardPeerPublisher(
         string name, ShardGroupDefinition definition, IReadOnlyCollection<Services.NodeSnapshot> nodes, IReadOnlyDictionary<string, ShardPeerList> peerLists)
     {
         var model = definition.Model!.Trim();
-        var pool = nodes.Where(n => definition.Members.Count == 0 || definition.Members.Any(m => Is(n, m)) || Is(n, definition.Head)).ToArray();
+        // Phase 175 D2: the hub never picks a community node by itself for a group whose callers accepted nothing; an admin who names one, does.
+        var pool = nodes.Where(n => (definition.Members.Count == 0 && n.Community is null) || definition.Members.Any(m => Is(n, m)) || Is(n, definition.Head)).ToArray();
 
         HashSet<string> Listed(Services.NodeSnapshot node) => peerLists.TryGetValue(node.ConnectionId, out var list)
             ? list.Peers.Select(p => p.NodeId).ToHashSet(StringComparer.OrdinalIgnoreCase)

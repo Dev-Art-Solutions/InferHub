@@ -175,6 +175,10 @@ public class ConcurrentJobsMeshTests
         private string? enrollmentToken;
         private bool certificate;
         private InferHub.Node.Configuration.EgressCheck? egress;
+        private bool community;
+
+        /// <summary>Phase 175: the node's account, when it runs for the community.</summary>
+        public InferHub.Node.Community.CommunityAccount? Community { get; private set; }
 
         public InferHub.Node.Identity.NodeCredential? Credential { get; private set; }
 
@@ -186,7 +190,8 @@ public class ConcurrentJobsMeshTests
             Func<IServiceProvider, string?>? enrollmentToken = null,
             bool certificate = false,
             bool waitForRegistration = true,
-            InferHub.Node.Configuration.EgressCheck? egress = null)
+            InferHub.Node.Configuration.EgressCheck? egress = null,
+            bool community = false)
         {
             var mesh = new JobMesh
             {
@@ -195,7 +200,8 @@ public class ConcurrentJobsMeshTests
                 services = services,
                 map = map,
                 certificate = certificate,
-                egress = egress
+                egress = egress,
+                community = community
             };
             mesh.Backend.ModelSlots = backendSlots;
             await mesh.StartCoordinatorAsync();
@@ -267,7 +273,8 @@ public class ConcurrentJobsMeshTests
                 Url = app.Urls.First(),
                 EnrollmentSecret = Secret,
                 EnrollmentToken = enrollmentToken,
-                HeartbeatInterval = TimeSpan.FromSeconds(30),
+                // Phase 175: what the account holds is asked on a heartbeat.
+                HeartbeatInterval = community ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(30),
                 ModelRefreshInterval = TimeSpan.FromSeconds(30),
                 RetryDelay = TimeSpan.FromMilliseconds(500)
             });
@@ -278,6 +285,13 @@ public class ConcurrentJobsMeshTests
                     new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { ContentRootPath = scratch },
                     new FixedIdentity(NodeId),
                     NullLogger<InferHub.Node.Identity.NodeCredential>.Instance)
+                : null;
+
+            Community = community
+                ? new InferHub.Node.Community.CommunityAccount(
+                    Options.Create(new NodeOptions { DataDirectory = Path.Combine(scratch, "node"), Community = new NodeCommunityOptions { Enabled = true } }),
+                    new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { ContentRootPath = scratch },
+                    NullLogger<InferHub.Node.Community.CommunityAccount>.Instance)
                 : null;
 
             node = new CoordinatorConnection(
@@ -297,7 +311,8 @@ public class ConcurrentJobsMeshTests
                 InferHub.Node.Resources.NoResourceGovernor.Instance,
                 NullLogger<CoordinatorConnection>.Instance,
                 credential: Credential,
-                egress: egress);
+                egress: egress,
+                community: Community);
 
             if (!waitForRegistration)
             {
@@ -381,6 +396,8 @@ public class ConcurrentJobsMeshTests
 
         public int? ModelSlots { get; set; }
 
+        public string Answer { get; set; } = """{"model":"llama3","message":{"role":"assistant","content":"ok"},"done":true}""";
+
         public Task<IReadOnlyList<ModelInfo>?> ListModelsAsync(CancellationToken cancellationToken)
             => Task.FromResult<IReadOnlyList<ModelInfo>?>([new ModelInfo("llama3", "sha256:a", 1), new ModelInfo("qwen2.5", "sha256:b", 1)]);
 
@@ -393,7 +410,7 @@ public class ConcurrentJobsMeshTests
             try
             {
                 await released.Task.WaitAsync(cancellationToken);
-                return """{"model":"llama3","message":{"role":"assistant","content":"ok"},"done":true}""";
+                return Answer;
             }
             catch (OperationCanceledException)
             {

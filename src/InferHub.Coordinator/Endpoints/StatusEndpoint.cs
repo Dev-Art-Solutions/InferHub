@@ -74,7 +74,8 @@ public static class StatusEndpoint
                     node.Sealed,
                     (services.GetService(typeof(NodeEgressRegistry)) as NodeEgressRegistry)?.Of(node.NodeId),
                     organisations is { Enabled: true } ? organisations.OrganisationOf(node.Organisation) : null,
-                    organisations is { Enabled: true } ? organisations.SourceOf(node.NodeId) ?? "declared" : null)).ToArray(),
+                    organisations is { Enabled: true } ? organisations.SourceOf(node.NodeId) ?? "declared" : null,
+                    node.Community is null ? null : true)).ToArray(),
                 models,
                 registry.CapabilitySummary(),
                 snapshot,
@@ -596,7 +597,10 @@ public static class StatusEndpoint
         string? Organisation = null,
         [property: System.Text.Json.Serialization.JsonIgnore(
             Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? OrganisationSource = null);
+        string? OrganisationSource = null,
+        // Phase 175: true on a community node; absent on the operator's own, so a fleet of those keeps the 3.135 payload.
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        bool? Community = null);
 
     internal sealed record NodeProfileStatusBlock(
         string? Name,

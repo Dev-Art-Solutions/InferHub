@@ -1239,6 +1239,27 @@
     if (!res.ok) return;
     renderShardContribution(await res.json());
   };
+  // Phase 175: the community's book — hidden on a coordinator with neither a community node nor a book.
+  const loadCommunity = async () => {
+    const res = await fetch("/api/admin/community", { headers: adminHeaders() });
+    if (!res.ok) return;
+    const data = await res.json();
+    const nodes = data.nodes ?? [];
+    const accounts = data.accounts ?? [];
+    document.getElementById("community-section").hidden = !data.enabled && nodes.length === 0;
+    document.getElementById("community-meta").textContent = data.enabled
+      ? `${accounts.length} account(s), ${nodes.length} community node(s) now, ${data.issued.toLocaleString()} points issued; entry ${data.head.seq}, ${data.head.hash.slice(0, 16)}…${data.persisted ? "" : " — in memory only, lost at a restart"}`
+      : `${nodes.length} community node(s) now; this coordinator keeps no points (Community:Enabled).`;
+    const points = n => (n ?? 0).toLocaleString(undefined, { maximumFractionDigits: 6 });
+    const earned = new Set(accounts.map(a => a.account));
+    const idle = nodes.filter(n => !earned.has(n.account));
+    document.getElementById("community-accounts").innerHTML =
+      accounts.map(a => `<tr><td><code>${escapeHtml(a.account)}</code></td><td>${a.nodes.map(escapeHtml).join(", ") || "—"}</td><td><b>${points(a.points)}</b></td><td>${points(a.pending)}</td></tr>`).join("")
+      + idle.map(n => `<tr><td>${n.account ? `<code>${escapeHtml(n.account)}</code>` : "no account"}</td><td>${escapeHtml(n.name)}</td><td>0</td><td>0</td></tr>`).join("");
+  };
+  setInterval(() => loadCommunity().catch(() => {}), 10000);
+  loadCommunity().catch(() => {});
+
   setInterval(() => { loadShardGroups().catch(() => {}); loadShardContribution().catch(() => {}); }, 5000);
   loadShardGroups().catch(() => {});
   loadShardContribution().catch(() => {});

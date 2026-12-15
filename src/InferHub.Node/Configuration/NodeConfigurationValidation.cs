@@ -109,6 +109,14 @@ public sealed class NodeOptionsValidator : IValidateOptions<NodeOptions>
                 $"{NodeOptions.SectionName}:{nameof(NodeOptions.ModelSlots)} must be >= 1 when set (got {slots}).");
         }
 
+        // Phase 175 D3: a mistyped account would earn for nobody, and look as if it worked.
+        if (options.Community.Enabled && !string.IsNullOrWhiteSpace(options.Community.Account)
+            && InferHub.Shared.Community.AccountId.Normalize(options.Community.Account) is null)
+        {
+            failures.Add(
+                $"{NodeOptions.SectionName}:Community:Account '{options.Community.Account}' is not a community account (ih1…, 42 characters; its last ones are a check). Copy it again, or leave it empty for one made here.");
+        }
+
         // Phase 113: a mode nothing understands would be a node that shares while its owner thinks it does not.
         if (!SharingOptions.Modes.Contains(options.Sharing.Mode?.Trim().ToLowerInvariant()))
         {

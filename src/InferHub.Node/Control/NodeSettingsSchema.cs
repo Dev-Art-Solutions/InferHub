@@ -42,6 +42,8 @@ public static class NodeSettingsSchema
         new("Node:Shards:ModelsDir", "string", false, "sharing", "Where a group's model file is, by the name the coordinator sends. Empty: the llama.cpp engine's models folder."),
         new("Node:Shards:Community", "bool", false, "sharing", "Join community groups: machines of other owners, put together by the coordinator. Every machine in such a group sees what passes through it. Needs CommunityAcceptRisk too; never on a sealed node."),
         new("Node:Shards:CommunityAcceptRisk", "bool", false, "sharing", "Your yes to that risk: other machines in a community group see the prompts and answers that pass through this one."),
+        new("Node:Community:Enabled", "bool", false, "sharing", "Work for the community: answer requests of people you do not know, only those whose senders accepted that your machine sees them, and earn points for it."),
+        new("Node:Community:Account", "string", false, "sharing", "Whose the points are: the account of another machine of yours (ih1…). Empty: an account made on this machine, with its key in the data folder."),
         new("Node:ResourceLimits:Engines", "json", true, "limits", "Hard limits per runtime: {ollama|llamacpp|colibri|strata|tools: {CpuPercent, Cores, MemoryMiB, VramMiB, Gpus}}."),
         new("Node:Sealed", "bool", false, "network", "Sealed: reach nothing outside this network but the coordinator — no cloud engines, no public API, downloads only through the coordinator."),
         new("Coordinator:Enabled", "bool", false, "network", "Join a network: connect to a coordinator."),

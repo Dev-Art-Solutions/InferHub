@@ -235,6 +235,17 @@ internal static partial class LocalControlEndpoints
             limits = services.GetService<Resources.Limits.IEngineLimiter>()?.State(nodeId),
             update = services.GetService<Update.UpdateManager>()?.State(nodeId),
             shards = services.GetService<Backends.Shards.ShardWorker>() is { Enabled: true } shardWorker ? shardWorker.State(nodeId) : null,
+            // Phase 175: whom this node earns for and what the coordinator says is there. Null unless Node:Community:Enabled.
+            community = services.GetService<Community.CommunityAccount>() is { Enabled: true } earning
+                ? new
+                {
+                    account = earning.Account,
+                    keyFile = earning.KeyFile,
+                    earning = earning.Standing?.Earning,
+                    points = earning.Standing is { } standing ? standing.MicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null,
+                    pending = earning.Standing is { } waiting ? waiting.PendingMicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null
+                }
+                : null,
             restart = restarter.Support
         }, Json);
     }

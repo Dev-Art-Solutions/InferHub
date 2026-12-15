@@ -52,6 +52,7 @@ public static class NodeHostBuilderExtensions
         builder.Services.AddSingleton<IValidateOptions<NodeOptions>, NodeOptionsValidator>();
         builder.Services.AddSingleton<IValidateOptions<NodeOptions>, SealedModeValidator>();
         AddSealing(builder);
+        builder.Services.AddSingleton<Community.CommunityAccount>();
 
         builder.Services
             .AddOptions<OllamaOptions>()

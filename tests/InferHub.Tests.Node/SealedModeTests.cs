@@ -102,6 +102,13 @@ public class SealedModeTests
     }
 
     [Fact]
+    public void WorkingForTheCommunityIsADoorOnASealedNode()
+    {
+        // Phase 175: the same invariant for whole requests.
+        Assert.Contains("Node:Community:Enabled", Assert.Single(SealedMode.Violations(Config(("Node:Community:Enabled", "true")))));
+    }
+
+    [Fact]
     public void AnOllamaOnAnotherContinentIsADoor()
     {
         var door = Assert.Single(SealedMode.Violations(Config(("Ollama:Endpoint", "https://ollama.example.com/"))));

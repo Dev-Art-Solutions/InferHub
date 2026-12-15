@@ -249,6 +249,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 162 | [A batch outlives its hub](#a-batch-outlives-its-hub-v3123) — `Batches:Persistence=file` or `postgres` keeps a batch's record, its answers as they arrive and its output files, never the input; a batch the restart caught comes back `hub_restarted` with the answers it had; a Batches panel and `inferhub_batch*` series (done) | `v3.123.0` |
 | 163 | [Tool weights for a sealed node](#tool-weights-for-a-sealed-node-v3124) — `Tools:AllowModelDownload` on a sealed node with a coordinator: Whisper, Piper, the reranker and the picture models fetch their weights through the hub's relay, its cache and its supply, and never hold the node's secret (done) | `v3.124.0` |
 | 164 | [Tool workers on Windows answer their first request](#tools-on-a-node-v39) — the reference library reads the protocol from a private copy of the pipe, so a worker loading numpy on Windows no longer waits 300 s for the node's next frame; Whisper falls back to the CPU at load when the card has no CUDA runtime (done) | `v3.125.0` |
+| 175 | [Machines that work for others, and earn points](#machines-that-work-for-others-and-earn-points-v3136) — `Node:Community:Enabled`: a machine answers requests of people who agreed to it (`X-InferHub-Community: accept`), and `Community:Enabled` keeps what it earned in a book anybody can check (done) | `v3.136.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1562,6 +1563,70 @@ reads are in `docs/research/runs/2026-11-25-contribution-*`.
 **What this does not show:** machines of several owners (one PC), a real network, and numbers across a
 coordinator restart (they start again, by design). A draft model (v3.111) works on the head's own CPU
 and is not counted.
+
+### Machines that work for others, and earn points (v3.136+)
+
+People run a node on their own computer, answer requests for others, and collect points. This is the first
+step of a track: the points will later buy compute back, and the work will be spread so that no machine sees
+all of it. **What this release does not do is hide anything: the machine that answers a request sees the
+prompt and the answer.** So, as with [community groups](#community-groups-machines-of-different-owners-by-choice-v398),
+three people each say yes:
+
+```jsonc
+// the machine's owner
+"Node": { "Community": { "Enabled": true } }
+// the coordinator's admin, to keep points
+"Community": { "Enabled": true }
+```
+
+```http
+POST /v1/chat/completions   X-InferHub-Community: accept   {"model": "llama3.1:8b", ...}
+```
+
+- **No word means no.** Without the header a community node is never chosen, on any route. A model that only
+  community nodes hold answers `403` with the risk and the header to add. `/v1/models` lists it as
+  `owned_by: inferhub-community`. A text job and a batch keep the word they were sent with. This holds whether or
+  not points are kept.
+- **What is sent:** chats, generations and embeddings. Never pictures, speech or tools, and never who asked.
+- **None of your data goes there.** No vector replica is placed on a community node, and a shard group that the
+  coordinator places itself does not choose one.
+- **A sealed node never joins**: `Node:Sealed` with `Node:Community:Enabled` stops the node at startup.
+
+**The account is a key.** The node makes it once, in `<Node:DataDirectory>/community/account.pem`, and only the
+account (`ih1…`, 42 characters) leaves the machine. **Keep a copy of that file:** whoever holds it holds the
+points, and it cannot be made again. On a second machine of yours set `Node:Community:Account` to the same
+account. The owner sees the account and its points in the node's `GET /api/control/status`.
+
+**What an answer earns** is set by the coordinator's configuration, never by the node:
+`(prompt tokens × PromptPer1K + generated tokens × GeneratedPer1K) / 1000 × the model's multiplier`.
+
+```jsonc
+"Community": {
+  "Enabled": true,
+  "Rates": { "PromptPer1K": 0.2, "GeneratedPer1K": 1, "Models": [ { "Model": "llama3.1:70b", "Multiplier": 8 } ] }
+}
+```
+
+The node counts its own tokens, so the coordinator never pays for more tokens than the bytes it sent and received.
+A shard group's answer is shared between its community members by the layers each held. An answer that broke off
+earns nothing.
+
+**The book** is `points.jsonl` under `Community:DataDirectory` (`/data/community` in the image: mount a volume). One
+line per account, model, kind of request and minute, with counts only: no prompt, no answer, no client. Each line's hash covers the line
+before it, and the coordinator checks the whole book when it starts; a book that does not add up stops it.
+`GET /api/admin/community` shows the accounts and the rates, `GET /api/admin/community/ledger` the entries with
+their hashes, and the console has a *Community points* section.
+
+**Know before you turn it on:**
+
+- A community node still connects with the coordinator's ordinary `Auth:NodeEnrollmentSecret`. Let in people you
+  would give it to. A separate door for strangers is the next release.
+- Nothing checks yet whether an answer is *good*, only that it arrived.
+- The chain shows a line changed by itself. Somebody who holds the file can rewrite all of it.
+- A crash loses the points of the last window (`Community:EntrySeconds`, 60); a normal stop writes them.
+- `Community:Enabled` does not start together with `Cluster:Enabled`.
+- A coordinator older than 3.136 does not ask the sender. The node logs a warning when it meets one.
+- **Points are not money.** Nothing can be bought with them yet.
 
 ### A long answer as a job you can follow (v3.103+)
 
@@ -6048,6 +6113,7 @@ secrets). Defaults are listed below — sensible for a single-host deployment.
 | `Priority:Enabled` | `false` | **v3.86+** — read `Auth:Clients[].Priority` (`essential`, `normal`, `background`). Background work never takes a model's last `Priority:ReserveSlots` (1) free places and waits up to `Priority:BackgroundMaxWaitSeconds` (600). See [Priority classes](#priority-classes-v386). |
 | `Identity:Enabled` | `false` | **v3.87+** — the coordinator issues node certificates (CA under `Identity:DataDirectory`, `./data/identity`; `/data/identity` in the image). `Identity:Require` refuses a node without one; `Identity:CertificateDays` (90), `Identity:TokenMinutes` (60), `Identity:ClockSkewSeconds` (300). On the node: `Coordinator:EnrollmentToken`. See [A certificate per node](#a-certificate-per-node-v387). |
 | `Organisations:Enabled` | `false` | **v3.90+** — nodes and clients belong to organisations (`Auth:Clients[].Organisation`, the token's organisation or `Node:Organisation`; unset: `Organisations:Home`, `home`), and `Organisations:Grants` (`{Owner, To, Models, Capabilities}`) say which organisation's clients may use whose nodes. See [Organisations and the grants between them](#organisations-and-the-grants-between-them-v390). |
+| `Community:Enabled` | `false` | **v3.136+** — keep [points](#machines-that-work-for-others-and-earn-points-v3136) for the community nodes that answer. `Persistence` `file` (default) or `none`; `DataDirectory` `./data/community` (`/data/community` in the image); `EntrySeconds` `60`; `Rates:PromptPer1K` `0.2`, `Rates:GeneratedPer1K` `1`, `Rates:Models` `[{Model, Multiplier}]` (exact or ending in `*`). Not with `Cluster:Enabled`. |
 | `Node:Egress:Probes` | `1.1.1.1:443`, `8.8.8.8:443`, `9.9.9.9:443` | **v3.88+**, node, sealed only — addresses (IP:port) a sealed node tries with a bare TCP connect to check that its machine reaches nothing outside; empty turns the check off. `Node:Egress:CheckMinutes` (15; 0 = only at start), `Node:Egress:TimeoutSeconds` (3). See [Firewall rules for a sealed node](#firewall-rules-for-a-sealed-node-v388). |
 | `Images:MaxBatch` | `4` | v3.14. The absolute ceiling on `n`, whatever the size. A batch runs on **one** node. Bound by both hosts from the same section, so a request refused on a hub is refused identically on a solo node. |
 | `Images:MaxResponseBytes` | `26214400` | v3.14. An upper-bound estimate (`w × h × 4 × n`) checked *before a step runs*, with the refusal naming the largest `n` that fits. **Clamped by `Tools:MaxAttachmentBytes`** at use, because that cap sizes the mesh's SignalR message limit and exceeding a SignalR limit tears a node's connection down rather than failing a message. Raising one without the other gets you no change, deliberately. **v3.25: it bounds a video too** — there is no `Videos:` section, because two keys for one wire ceiling are two numbers you could raise independently. A clip's size cannot be estimated from its geometry (that is an encoder's output), so what the edge checks instead is that the recipe offers the `(size, seconds)` pair you asked for. |
@@ -6084,6 +6150,8 @@ usual (`Coordinator__EnrollmentSecret`, `Node__Name`, etc.).
 | `Node:MaxConcurrency` | `null` | Advisory in-flight cap reported to the coordinator (null = unbounded). |
 | `Node:Labels` | `{}` | Free-form key/value pairs surfaced on `GET /api/nodes`. |
 | `Node:Sealed` | `false` | **v3.82+** — reach nothing outside this network but the coordinator: refuses to start with a door open, and downloads through the hub's `Relay`. See [A sealed node](#a-sealed-node-v382). |
+| `Node:Community:Enabled` | `false` | **v3.136+** — answer requests of people you do not know, and [earn points](#machines-that-work-for-others-and-earn-points-v3136). Only requests whose sender accepted it. Never with `Node:Sealed`. |
+| `Node:Community:Account` | `null` | **v3.136+** — the `ih1…` account of another machine of yours. `null` = one made here, its key in `<Node:DataDirectory>/community/account.pem`. |
 | `Update:Source` | GitHub's release list | **v3.66+** — the release list a node checks. **v3.104+:** `coordinator` = the releases the connected hub supplied, at `/node/relay/releases` (a sealed node only). See [A sealed node updates through its coordinator](#a-sealed-node-updates-through-its-coordinator-v3104). |
 | `Node:Models:Include` | `[]` | Whitelist of model names to advertise (empty = all). |
 | `Node:Models:Exclude` | `[]` | Names dropped before reporting. |

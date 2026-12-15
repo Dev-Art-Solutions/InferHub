@@ -66,6 +66,8 @@ public class ContextContractTests
         ("src/InferHub.Coordinator/Services/CLAUDE.md", ScopedBudget),
         // Phase 154. People with roles and the MCP server: a new area, not a corner of Services.
         ("src/InferHub.Coordinator/Mcp/CLAUDE.md", ScopedBudget),
+        // Phase 175. Machines of other owners and their points: a track of its own.
+        ("src/InferHub.Coordinator/Community/CLAUDE.md", ScopedBudget),
         ("src/InferHub.Coordinator/OpenAi/CLAUDE.md", ScopedBudget),
         ("src/InferHub.Node/CLAUDE.md", ScopedBudget),
         // Phase 67. The node's file hit 1099 and the tool runtime with its media phases was the

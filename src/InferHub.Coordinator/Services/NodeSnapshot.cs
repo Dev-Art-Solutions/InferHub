@@ -49,4 +49,6 @@ public sealed record NodeSnapshot(
     /// Phase 122: the node runs Node:Sealed. Null = not sealed, or a node before 3.82.
     bool? Sealed = null,
     // Phase 130: the organisation the hub holds for this node (its certificate's, or its own word). Null: home.
-    string? Organisation = null);
+    string? Organisation = null,
+    // Phase 175: the node works for the community, for this account. Null: the operator's own, or a node before 3.136.
+    InferHub.Shared.Community.NodeCommunity? Community = null);

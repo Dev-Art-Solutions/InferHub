@@ -225,7 +225,7 @@ public sealed class HealingService : IHostedService, IDisposable
             var target = Math.Max(1, _options.Value.ReplicationFactor);
             var nodes = _registry.Snapshot(DateTimeOffset.UtcNow);
             var connectedConnectionIds = new HashSet<string>(nodes.Select(n => n.ConnectionId), StringComparer.Ordinal);
-            var eligibleCount = nodes.Count(n => !n.Cordoned);
+            var eligibleCount = nodes.Count(n => !n.Cordoned && n.Community is null);
 
             foreach (var info in collections)
             {
@@ -313,7 +313,7 @@ public sealed class HealingService : IHostedService, IDisposable
             var target = Math.Max(1, _options.Value.ReplicationFactor);
             var nodes = _registry.Snapshot(DateTimeOffset.UtcNow);
             var connectedConnectionIds = new HashSet<string>(nodes.Select(n => n.ConnectionId), StringComparer.Ordinal);
-            var eligibleCount = nodes.Count(n => !n.Cordoned);
+            var eligibleCount = nodes.Count(n => !n.Cordoned && n.Community is null);
             var desired = Math.Min(target, eligibleCount);
 
             long under = 0;

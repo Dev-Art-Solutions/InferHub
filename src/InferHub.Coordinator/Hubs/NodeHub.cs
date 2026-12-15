@@ -67,7 +67,12 @@ public sealed class NodeHub(
         // Changed event, so the placement loop sees the existing holder and doesn't
         // schedule a full re-push for a replica the node already has on disk.
         var replication = services.GetService(typeof(ReplicationCoordinator)) as ReplicationCoordinator;
-        replication?.ApplyInventory(Context.ConnectionId, registration.Replicas);
+
+        // Phase 175 D2: a community node holds no replica this hub counts on or keeps up to date, whatever is left on its disk.
+        if (registration.Community is null)
+        {
+            replication?.ApplyInventory(Context.ConnectionId, registration.Replicas);
+        }
 
         // Phase 130 D4: a certified node's organisation is the one its certificate was issued for; its own word counts only
         // when it holds none.
@@ -108,6 +113,24 @@ public sealed class NodeHub(
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Phase 175: what the account this connection registered with has earned. Asked by the node, about itself only: the account is
+    /// the registration's, never an argument.
+    /// </summary>
+    public InferHub.Shared.Community.CommunityStanding CommunityStanding()
+    {
+        var node = registry.Snapshot(DateTimeOffset.UtcNow).FirstOrDefault(n => n.ConnectionId == Context.ConnectionId);
+        var account = InferHub.Shared.Community.AccountId.Normalize(node?.Community?.Account);
+
+        if (account is null || services.GetService(typeof(Community.PointsBook)) is not Community.PointsBook { Enabled: true } book)
+        {
+            return new InferHub.Shared.Community.CommunityStanding(account, Earning: false, 0, 0);
+        }
+
+        var balance = book.BalanceOf(account);
+        return new InferHub.Shared.Community.CommunityStanding(account, Earning: true, balance.MicroPoints, balance.PendingMicroPoints);
     }
 
     /// <summary>

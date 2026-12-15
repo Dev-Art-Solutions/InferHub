@@ -631,6 +631,7 @@ public static class AdminEndpoints
 
         // Phase 120: the catalogue, the estimate and an install for one node, on its owner's terms.
         group.MapNodeManagement(ActorOf);
+        InferHub.Coordinator.Community.CommunityEndpoints.MapCommunity(group); // phase 175
 
         return app;
     }

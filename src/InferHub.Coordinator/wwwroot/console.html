@@ -573,6 +573,26 @@
   </section>
 
   <!--
+    Phase 175. The community's book: which account has earned how many points, and the machines working for it now. Hidden until
+    there is a community node or a book. Points are not money; nothing can be bought with them yet.
+  -->
+  <section id="community-section" hidden>
+    <h2>Community points</h2>
+    <p id="community-meta" style="color: var(--muted)"></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th title="Derived from a key its owner holds">Account</th>
+          <th>Machines now</th>
+          <th title="Written in the book">Points</th>
+          <th title="Earned, written with the next entry">Pending</th>
+        </tr></thead>
+        <tbody id="community-accounts"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!--
     Phase 97. A colibri catalogue: every converted model a node may load, which are loaded, and
     which the hub pinned. Load and Unload write the node's profile (colibri.loaded); on a node that
     may hold one model, Load is a switch. On-demand stops idle, unpinned models to free their RAM.

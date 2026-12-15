@@ -153,6 +153,12 @@ internal static class EmbedEdge
                 && registry.FindNodesWithModel(ex.Model, includeUnserviceable: true) is { Count: > 0 } holders
                 && registry.FindNodesWithModel(ex.Model).Count == 0)
             {
+                // Phase 175 D1, found on a live hub: this door answered 503 for a model whose holders are all up and waiting for a yes.
+                if (!context.CommunityAccepted && (registry as NodeRegistry)?.HeldOnlyByCommunity(ex.Model) == true)
+                {
+                    return new Outcome(Ending.Refused, null, StatusCodes.Status403Forbidden, Community.CommunityConsent.Refusal(ex.Model));
+                }
+
                 var (message, retryAfter) = InferenceCore.WhyNoHolderServes(ex.Model, holders, registry);
                 logger.LogWarning("Embedding model {Model} is held only by nodes that cannot take it now: {Why}", ex.Model, message);
                 return new Outcome(Ending.Unavailable, null, StatusCodes.Status503ServiceUnavailable, message, retryAfter);

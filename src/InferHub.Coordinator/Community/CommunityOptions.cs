@@ -1,0 +1,110 @@
+using InferHub.Shared.Community;
+using Microsoft.Extensions.Options;
+
+namespace InferHub.Coordinator.Community;
+
+/// <summary>
+/// Phase 175. <c>Community:</c> — points for the machines that answer for others. Off by default. Whether a community node may
+/// be sent a request does not depend on this section: that is the sender's word, always (D1).
+/// </summary>
+public sealed class CommunityOptions
+{
+    public const string SectionName = "Community";
+    public const string PersistenceFile = "file";
+    public const string PersistenceNone = "none";
+
+    public bool Enabled { get; set; }
+
+    public string Persistence { get; set; } = PersistenceFile;
+
+    public string DataDirectory { get; set; } = "./data/community";
+
+    /// <summary>One entry per account, model and this many seconds: how much a crash can lose, and how little an entry tells.</summary>
+    public int EntrySeconds { get; set; } = 60;
+
+    public CommunityRates Rates { get; set; } = new();
+
+    public bool Persists => string.Equals(Persistence?.Trim(), PersistenceFile, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>What work is worth, in points. The operator's numbers only: nothing a node says about itself changes a price.</summary>
+public sealed class CommunityRates
+{
+    public decimal PromptPer1K { get; set; } = 0.2m;
+
+    public decimal GeneratedPer1K { get; set; } = 1m;
+
+    /// <summary>The first that matches multiplies both rates. A list, because a model's name has a ':' and a configuration key cannot.</summary>
+    public List<CommunityModelRate> Models { get; set; } = [];
+
+    public long MicroPoints(string model, long promptTokens, long generatedTokens, decimal share = 1m)
+    {
+        var multiplier = Models.FirstOrDefault(m => m.Matches(model))?.Multiplier ?? 1m;
+        var points = (promptTokens * PromptPer1K + generatedTokens * GeneratedPer1K) / 1000m * multiplier * share;
+        return (long)decimal.Floor(points * PointsChain.MicroPerPoint);
+    }
+}
+
+public sealed class CommunityModelRate
+{
+    /// <summary>An exact name, or a prefix ending in <c>*</c>.</summary>
+    public string Model { get; set; } = "";
+
+    public decimal Multiplier { get; set; } = 1m;
+
+    public bool Matches(string model)
+    {
+        var pattern = Model.Trim();
+        return pattern.EndsWith('*')
+            ? model.StartsWith(pattern[..^1], StringComparison.OrdinalIgnoreCase)
+            : Services.NodeRegistry.ModelNamesMatch(pattern, model);
+    }
+}
+
+public sealed class CommunityOptionsValidator(IConfiguration configuration) : IValidateOptions<CommunityOptions>
+{
+    private const decimal MaxRate = 10_000m;
+
+    public ValidateOptionsResult Validate(string? name, CommunityOptions options)
+    {
+        if (!options.Enabled)
+        {
+            return ValidateOptionsResult.Success;
+        }
+
+        var failures = new List<string>();
+
+        if (!options.Persists && !string.Equals(options.Persistence?.Trim(), CommunityOptions.PersistenceNone, StringComparison.OrdinalIgnoreCase))
+        {
+            failures.Add($"Community:Persistence must be file or none (got '{options.Persistence}').");
+        }
+
+        if (options.Persists && string.IsNullOrWhiteSpace(options.DataDirectory))
+        {
+            failures.Add("Community:DataDirectory must be set while Community:Persistence is file.");
+        }
+
+        if (options.EntrySeconds is < 1 or > 3600)
+        {
+            failures.Add($"Community:EntrySeconds must be from 1 to 3600 (got {options.EntrySeconds}).");
+        }
+
+        if (options.Rates.PromptPer1K is < 0 or > MaxRate || options.Rates.GeneratedPer1K is < 0 or > MaxRate)
+        {
+            failures.Add($"Community:Rates:PromptPer1K and GeneratedPer1K must be from 0 to {MaxRate:0}.");
+        }
+
+        foreach (var rate in options.Rates.Models.Where(r => string.IsNullOrWhiteSpace(r.Model) || r.Multiplier is < 0 or > MaxRate))
+        {
+            failures.Add($"Community:Rates:Models '{rate.Model}' needs a Model and a Multiplier from 0 to {MaxRate:0}.");
+        }
+
+        // Two members would each write a book of their own, and an account would have two balances.
+        if (configuration.GetValue("Cluster:Enabled", false))
+        {
+            failures.Add("Community:Enabled cannot be used with Cluster:Enabled: each coordinator would keep its own book, and an account would have two balances.");
+        }
+
+        return failures.Count > 0 ? ValidateOptionsResult.Fail(failures) : ValidateOptionsResult.Success;
+    }
+}

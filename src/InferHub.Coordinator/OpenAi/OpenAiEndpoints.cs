@@ -309,7 +309,8 @@ public static class OpenAiEndpoints
                 model.Name,
                 created,
                 // Phase 138 D4: a community group says so where a client looks first — it needs X-InferHub-Community: accept.
-                (registry as NodeRegistry)?.IsCommunityGroup?.Invoke(model.Name) == true ? "inferhub-community" : "inferhub",
+                // Phase 175 D1: so does a model only community nodes hold.
+                registry is NodeRegistry known && (known.IsCommunityGroup?.Invoke(model.Name) == true || known.HeldOnlyByCommunity(model.Name)) ? "inferhub-community" : "inferhub",
                 CapabilitiesOf(registry, providers, capabilities, model.Name, services.GetService<ModelNames>())))
             .ToList();
 

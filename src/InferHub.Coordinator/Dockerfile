@@ -101,6 +101,10 @@ ENV Audit__DataDirectory=/data/audit
 # Losing the volume means every node enrolls again. Inert unless identity is on.
 ENV Identity__DataDirectory=/data/identity
 
+# The points book (phase 175), under /data when Community:Enabled=true. Without a volume here a container restart loses
+# every point anybody earned. Inert unless the community is on.
+ENV Community__DataDirectory=/data/community
+
 EXPOSE 8080
 
 # Non-root. The runtime image ships this user for exactly this purpose.
