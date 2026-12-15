@@ -56,7 +56,13 @@ From source: a coordinator, a community node holding `qwen2.5:0.5b` and `all-min
 - The coordinator was killed and started again: the same last hash, the same points.
 - One number changed in the file: the coordinator refused to start and named the entry.
 
-Tests: 3 480 passed, 83 skipped (Shared, Coordinator, Node, Mesh, Desktop).
+**The published images.** `ghcr.io/dev-art-solutions/inferhub-coordinator:3.136.0` and `inferhub-node:3.136.0` (revision
+`7b86b92`), `/app` taken from GHCR and run natively on Windows over the same Ollama: the same script, every check passed.
+They were not run as containers, so the book in `/data/community` on a mounted volume was not exercised.
+
+Tests on CI (Shared, Coordinator, Node, Mesh, Desktop) are green on the second run: the first failed one test,
+`OllamaSupervisorTests.AListenerThatAcceptsAndNeverAnswersIsWedged`, which waits 600 ms on a listener and is not touched by
+this release. It passed when the job was run again.
 
 ## Not established
 
