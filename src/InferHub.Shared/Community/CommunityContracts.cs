@@ -5,7 +5,10 @@ namespace InferHub.Shared.Community;
 /// sender accepted that, and none of the operator's data.
 /// </summary>
 /// <param name="Account">Whose the points are (<see cref="AccountId"/>). Null: it works and earns nothing.</param>
-public sealed record NodeCommunity(string? Account);
+/// <param name="Guest">
+/// Phase 176: it came with the community's secret and not the fleet's. Written by the coordinator over whatever the node says.
+/// </param>
+public sealed record NodeCommunity(string? Account, bool Guest = false);
 
 /// <summary>What a community node is told about its own account when it asks.</summary>
 /// <param name="Earning">Whether this coordinator keeps points at all (<c>Community:Enabled</c>).</param>

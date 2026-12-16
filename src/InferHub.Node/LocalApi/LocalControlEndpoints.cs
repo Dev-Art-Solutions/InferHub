@@ -243,7 +243,18 @@ internal static partial class LocalControlEndpoints
                     keyFile = earning.KeyFile,
                     earning = earning.Standing?.Earning,
                     points = earning.Standing is { } standing ? standing.MicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null,
-                    pending = earning.Standing is { } waiting ? waiting.PendingMicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null
+                    pending = earning.Standing is { } waiting ? waiting.PendingMicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null,
+                    // Phase 176: what the coordinator signed for, and where it contradicted itself.
+                    receipt = earning.Receipt is { } held
+                        ? new
+                        {
+                            points = held.Receipt.MicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint,
+                            entry = held.Receipt.Seq,
+                            at = held.Receipt.At,
+                            key = InferHub.Shared.Community.PointsReceipt.Fingerprint(held.Receipt.Key),
+                            disputes = held.Disputes.Select(d => new { at = d.At, problem = d.Problem }).ToArray()
+                        }
+                        : null
                 }
                 : null,
             restart = restarter.Support

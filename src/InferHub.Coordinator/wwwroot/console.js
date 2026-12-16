@@ -1246,16 +1246,22 @@
     const data = await res.json();
     const nodes = data.nodes ?? [];
     const accounts = data.accounts ?? [];
-    document.getElementById("community-section").hidden = !data.enabled && nodes.length === 0;
+    document.getElementById("community-section").hidden = !data.enabled && nodes.length === 0 && !data.door?.open;
     document.getElementById("community-meta").textContent = data.enabled
       ? `${accounts.length} account(s), ${nodes.length} community node(s) now, ${data.issued.toLocaleString()} points issued; entry ${data.head.seq}, ${data.head.hash.slice(0, 16)}…${data.persisted ? "" : " — in memory only, lost at a restart"}`
       : `${nodes.length} community node(s) now; this coordinator keeps no points (Community:Enabled).`;
+    // Phase 176: the door strangers come through, and the key their receipts name.
+    const door = data.door ?? {};
+    document.getElementById("community-door").textContent =
+      (door.open ? `Door for strangers: open, ${door.connections} of ${door.maxNodes} places taken.` : "Door for strangers: closed (Auth:CommunityEnrollmentSecret is empty).")
+      + (data.receiptKey ? ` Receipts are signed with key ${data.receiptKey}.` : "");
+    const guest = n => n.guest ? ` <span class="pill pill-warn" title="came with the community's secret: it answers requests and is told nothing else">guest</span>` : "";
     const points = n => (n ?? 0).toLocaleString(undefined, { maximumFractionDigits: 6 });
     const earned = new Set(accounts.map(a => a.account));
     const idle = nodes.filter(n => !earned.has(n.account));
     document.getElementById("community-accounts").innerHTML =
-      accounts.map(a => `<tr><td><code>${escapeHtml(a.account)}</code></td><td>${a.nodes.map(escapeHtml).join(", ") || "—"}</td><td><b>${points(a.points)}</b></td><td>${points(a.pending)}</td></tr>`).join("")
-      + idle.map(n => `<tr><td>${n.account ? `<code>${escapeHtml(n.account)}</code>` : "no account"}</td><td>${escapeHtml(n.name)}</td><td>0</td><td>0</td></tr>`).join("");
+      accounts.map(a => `<tr><td><code>${escapeHtml(a.account)}</code></td><td>${nodes.filter(n => n.account === a.account).map(n => escapeHtml(n.name) + guest(n)).join(", ") || "—"}</td><td><b>${points(a.points)}</b></td><td>${points(a.pending)}</td></tr>`).join("")
+      + idle.map(n => `<tr><td>${n.account ? `<code>${escapeHtml(n.account)}</code>` : "no account"}</td><td>${escapeHtml(n.name)}${guest(n)}</td><td>0</td><td>0</td></tr>`).join("");
   };
   setInterval(() => loadCommunity().catch(() => {}), 10000);
   loadCommunity().catch(() => {});

@@ -1,5 +1,6 @@
 using InferHub.Coordinator.Auth;
 using InferHub.Coordinator.Cluster;
+using InferHub.Coordinator.Community;
 using InferHub.Coordinator.Services;
 using InferHub.Coordinator.Vector;
 using InferHub.Shared.Contracts;
@@ -42,6 +43,20 @@ public sealed class NodeHub(
             throw new HubException("coordinator is a standby");
         }
 
+        if (NodeAuthFilter.IsGuest(Context))
+        {
+            var refusal = Door is { } door ? door.Enter(Context.ConnectionId) : "this coordinator takes no community nodes";
+
+            if (refusal is not null)
+            {
+                logger.LogWarning("Refusing community node on connection {ConnectionId}: {Reason}", Context.ConnectionId, refusal);
+                Audit(AuditRecord.NodeRefused, nodeId: null, name: null);
+                throw new HubException(refusal);
+            }
+
+            CloseUnlessRegistered(Context.ConnectionId, CommunityDoor.RegisterWithin);
+        }
+
         connections.Track(Context.ConnectionId, Context);
         return base.OnConnectedAsync();
     }
@@ -61,6 +76,29 @@ public sealed class NodeHub(
             Audit(AuditRecord.NodeRefused, registration.NodeId, registration.Name);
             Context.Abort();
             throw new HubException("this certificate belongs to another node");
+        }
+
+        if (NodeAuthFilter.IsGuest(Context))
+        {
+            // Phase 176 D2. The reason has to reach the machine's owner, so the connection is closed a moment after the answer.
+            if (Door!.Admit(Context.ConnectionId, registration, out var kept, out var replaced) is { } refusal)
+            {
+                logger.LogWarning("Refusing community node {Name} on connection {ConnectionId}: {Reason}", registration.Name, Context.ConnectionId, refusal);
+                Audit(AuditRecord.NodeRefused, registration.NodeId, registration.Name);
+                CloseUnlessRegistered(Context.ConnectionId, TimeSpan.FromSeconds(2));
+                throw new HubException(refusal);
+            }
+
+            registration = kept;
+
+            if (replaced is not null)
+            {
+                connections.Abort(replaced);
+            }
+        }
+        else if (registration.Community is { Guest: true } claimed)
+        {
+            registration = registration with { Community = claimed with { Guest = false } };
         }
 
         // Recognise any on-disk replicas the node reports BEFORE the registry fires its
@@ -124,13 +162,27 @@ public sealed class NodeHub(
         var node = registry.Snapshot(DateTimeOffset.UtcNow).FirstOrDefault(n => n.ConnectionId == Context.ConnectionId);
         var account = InferHub.Shared.Community.AccountId.Normalize(node?.Community?.Account);
 
-        if (account is null || services.GetService(typeof(Community.PointsBook)) is not Community.PointsBook { Enabled: true } book)
+        if (account is null || services.GetService(typeof(PointsBook)) is not PointsBook { Enabled: true } book)
         {
             return new InferHub.Shared.Community.CommunityStanding(account, Earning: false, 0, 0);
         }
 
         var balance = book.BalanceOf(account);
         return new InferHub.Shared.Community.CommunityStanding(account, Earning: true, balance.MicroPoints, balance.PendingMicroPoints);
+    }
+
+    /// <summary>
+    /// Phase 176 D5: a signed receipt for this connection's own account, with what the book has at the entry of the receipt the node
+    /// holds (0: none). Null when there is nothing to sign, or the book is not kept in a file.
+    /// </summary>
+    public InferHub.Shared.Community.PointsReceipt? CommunityReceipt(long knownSeq)
+    {
+        var node = registry.Snapshot(DateTimeOffset.UtcNow).FirstOrDefault(n => n.ConnectionId == Context.ConnectionId);
+
+        return InferHub.Shared.Community.AccountId.Normalize(node?.Community?.Account) is { } account
+            && services.GetService(typeof(PointsBook)) is PointsBook { Enabled: true } book
+            ? book.Receipt(account, knownSeq)
+            : null;
     }
 
     /// <summary>
@@ -446,6 +498,11 @@ public sealed class NodeHub(
 
     public Task ReportModels(NodeModels models)
     {
+        if (NodeAuthFilter.IsGuest(Context))
+        {
+            models = Door!.Trim(models);
+        }
+
         if (!registry.ReportModels(Context.ConnectionId, models, DateTimeOffset.UtcNow))
         {
             logger.LogWarning(
@@ -616,6 +673,7 @@ public sealed class NodeHub(
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
         connections.Forget(Context.ConnectionId);
+        Door?.Leave(Context.ConnectionId);
 
         // Phase 125: who is leaving has to be asked before the registry forgets the connection.
         var leaving = Trail is not null
@@ -652,6 +710,23 @@ public sealed class NodeHub(
         // its warm conversations must survive that. Affinity now keys on the node id, so a hint for a
         // momentarily-absent node is a clean miss until the node returns or the sliding window lapses.
         await base.OnDisconnectedAsync(exception);
+    }
+
+    private CommunityDoor? Door => services.GetService(typeof(CommunityDoor)) as CommunityDoor;
+
+    private void CloseUnlessRegistered(string connectionId, TimeSpan after)
+    {
+        // Not `this`: a hub object lives for one call, and both of these for the process.
+        var (door, open) = (Door, connections);
+        _ = Task.Delay(after).ContinueWith(
+            _ =>
+            {
+                if (door?.IsWaitingToRegister(connectionId) == true)
+                {
+                    open.Abort(connectionId);
+                }
+            },
+            TaskScheduler.Default);
     }
 
     // Phase 125. Resolved, not injected, like every optional service here: a fixture that predates the trail keeps working.

@@ -17,4 +17,10 @@ public sealed class ApiKeyOptions
     public bool RequireAuthForLoopback { get; set; }
 
     public string? NodeEnrollmentSecret { get; set; }
+
+    /// <summary>
+    /// Phase 176: the secret for machines of people nobody here knows. It can be published: it only lets a community node
+    /// register, answer and ask what it earned. Empty: there is no such door.
+    /// </summary>
+    public string? CommunityEnrollmentSecret { get; set; }
 }

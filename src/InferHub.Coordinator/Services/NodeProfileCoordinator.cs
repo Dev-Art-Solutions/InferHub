@@ -46,6 +46,12 @@ public sealed class NodeProfileCoordinator(
 
         foreach (var node in registry.Snapshot(DateTimeOffset.UtcNow))
         {
+            // Phase 176: a guest is told nothing about how this fleet is set up, not even by name.
+            if (node.Community is { Guest: true })
+            {
+                continue;
+            }
+
             var assignment = profiles.MatchFor(node.NodeId, node.Labels);
             assignments.Add((node.NodeId, assignment.IsConflict ? null : assignment.Profile));
 

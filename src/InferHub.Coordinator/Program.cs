@@ -10,6 +10,7 @@ using InferHub.Coordinator.Services;
 using InferHub.Coordinator.Vector;
 using InferHub.Shared.Contracts;
 using InferHub.Shared.Ollama;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -26,7 +27,11 @@ builder.Services.AddSignalR(options =>
     options.MaximumReceiveMessageSize = NodeHubLimits.ReceiveSizeFor(
         builder.Configuration
             .GetSection(ToolEdgeOptions.SectionName)
-            .GetValue("MaxAttachmentBytes", ToolAttachmentLimits.DefaultMaxBytes)));
+            .GetValue("MaxAttachmentBytes", ToolAttachmentLimits.DefaultMaxBytes)))
+    // Phase 176 D1: what a community node that came with its own secret may call.
+    .AddHubOptions<NodeHub>(options => options.AddFilter<InferHub.Coordinator.Community.CommunityDoorFilter>());
+builder.Services.AddSingleton<InferHub.Coordinator.Community.CommunityDoorFilter>();
+builder.Services.AddSingleton<InferHub.Coordinator.Community.CommunityDoor>();
 builder.Services.AddSingleton<NodeAuthFilter>();
 // Phase 89: Dispatcher:Deadlines — one deadline per capability, empty by default (89 D1).
 builder.Services.AddOptions<DispatcherOptions>()

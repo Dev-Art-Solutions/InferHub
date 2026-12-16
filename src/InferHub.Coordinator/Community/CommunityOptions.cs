@@ -24,7 +24,29 @@ public sealed class CommunityOptions
 
     public CommunityRates Rates { get; set; } = new();
 
+    public CommunityDoorOptions Door { get; set; } = new();
+
     public bool Persists => string.Equals(Persistence?.Trim(), PersistenceFile, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// Phase 176 D3: how much of this coordinator the machines that came with <c>Auth:CommunityEnrollmentSecret</c> may take. Read
+/// whether or not points are kept, and again on every connection.
+/// </summary>
+public sealed class CommunityDoorOptions
+{
+    /// <summary>Connections in all. The limit that holds: a new account costs nothing.</summary>
+    public int MaxNodes { get; set; } = 100;
+
+    public int NodesPerAccount { get; set; } = 4;
+
+    /// <summary>Requests one of them works on at once; a node that says fewer gets fewer.</summary>
+    public int RequestsPerNode { get; set; } = 2;
+
+    public int ModelsPerNode { get; set; } = 100;
+
+    /// <summary>Accounts whose nodes are refused. One that is connected stays until it is deregistered.</summary>
+    public List<string> Blocked { get; set; } = [];
 }
 
 /// <summary>What work is worth, in points. The operator's numbers only: nothing a node says about itself changes a price.</summary>
@@ -67,12 +89,31 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
 
     public ValidateOptionsResult Validate(string? name, CommunityOptions options)
     {
-        if (!options.Enabled)
+        var failures = new List<string>();
+
+        void AtLeastOne(string key, int value)
         {
-            return ValidateOptionsResult.Success;
+            if (value < 1)
+            {
+                failures.Add($"Community:Door:{key} must be at least 1 (got {value}). To close the door, leave Auth:CommunityEnrollmentSecret empty.");
+            }
         }
 
-        var failures = new List<string>();
+        AtLeastOne(nameof(CommunityDoorOptions.MaxNodes), options.Door.MaxNodes);
+        AtLeastOne(nameof(CommunityDoorOptions.NodesPerAccount), options.Door.NodesPerAccount);
+        AtLeastOne(nameof(CommunityDoorOptions.RequestsPerNode), options.Door.RequestsPerNode);
+        AtLeastOne(nameof(CommunityDoorOptions.ModelsPerNode), options.Door.ModelsPerNode);
+
+        // A mistyped one would block nobody, and look as if it worked.
+        foreach (var account in options.Door.Blocked.Where(a => AccountId.Normalize(a) is null))
+        {
+            failures.Add($"Community:Door:Blocked '{account}' is not a community account (ih1…, 42 characters).");
+        }
+
+        if (!options.Enabled)
+        {
+            return failures.Count > 0 ? ValidateOptionsResult.Fail(failures) : ValidateOptionsResult.Success;
+        }
 
         if (!options.Persists && !string.Equals(options.Persistence?.Trim(), CommunityOptions.PersistenceNone, StringComparison.OrdinalIgnoreCase))
         {

@@ -1,6 +1,4 @@
-using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace InferHub.Shared.Community;
 
@@ -47,29 +45,25 @@ public static class PointsChain
 
     public static string HashOf(PointsEntry entry)
     {
-        var text = new StringBuilder("inferhub-points-v1");
-
-        void Add(string value) => text.Append('|').Append(Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
-        void Number(long value) => Add(value.ToString(CultureInfo.InvariantCulture));
-
-        Number(entry.Seq);
-        Number(entry.At.ToUnixTimeMilliseconds());
-        Add(entry.Type);
-        Add(entry.From);
-        Add(entry.To);
-        Number(entry.MicroPoints);
+        var fields = new HashedFields("inferhub-points-v1");
+        fields.Add(entry.Seq);
+        fields.Add(entry.At.ToUnixTimeMilliseconds());
+        fields.Add(entry.Type);
+        fields.Add(entry.From);
+        fields.Add(entry.To);
+        fields.Add(entry.MicroPoints);
 
         if (entry.Work is { } work)
         {
-            Add(work.Model);
-            Add(work.Kind);
-            Number(work.Requests);
-            Number(work.PromptTokens);
-            Number(work.GeneratedTokens);
+            fields.Add(work.Model);
+            fields.Add(work.Kind);
+            fields.Add(work.Requests);
+            fields.Add(work.PromptTokens);
+            fields.Add(work.GeneratedTokens);
         }
 
-        Add(entry.Previous);
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+        fields.Add(entry.Previous);
+        return Convert.ToHexStringLower(SHA256.HashData(fields.Bytes()));
     }
 
     /// <summary>Why <paramref name="entry"/> cannot follow an entry numbered <paramref name="lastSeq"/> with that hash, or null when it can.</summary>

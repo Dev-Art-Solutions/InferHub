@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -16,6 +17,10 @@ public sealed record PointsBalance(string Account, long MicroPoints, long Pendin
 public sealed class PointsBook : BackgroundService
 {
     public const string FileName = "points.jsonl";
+    public const string KeyFileName = "receipt-key.pem";
+
+    /// <summary>Where every so-many-th entry begins is remembered, so one entry is found without reading the whole file.</summary>
+    private const int Stride = 256;
 
     /// <summary>Without a file the latest entries are all there is to show; the balances and the chain go on past them.</summary>
     private const int KeptInMemory = 10_000;
@@ -29,7 +34,9 @@ public sealed class PointsBook : BackgroundService
     private readonly Queue<PointsEntry> latest = new();
     private readonly Dictionary<string, long> balances = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Account, string Model, string Kind), Tally> pending = [];
+    private readonly List<long> marks = [];
     private readonly string? path;
+    private readonly ECDsa? key;
     private FileStream? file;
     private long seq;
     private string head = PointsChain.Genesis;
@@ -52,8 +59,27 @@ public sealed class PointsBook : BackgroundService
         {
             path = Path.GetFullPath(Path.Combine(this.options.DataDirectory, FileName));
             file = Open(path);
+
+            try
+            {
+                key = OwnerOnlyKey.LoadOrCreate(Path.Combine(Path.GetDirectoryName(path)!, KeyFileName), out var created);
+                PublicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+
+                if (created)
+                {
+                    logger.LogWarning("Made the key that signs receipts, beside the book {Path}. Keep both: with another key every node that holds a receipt will say so", path);
+                }
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
         }
     }
+
+    /// <summary>The key receipts are signed with (base64), or null when the book is not kept in a file.</summary>
+    public string? PublicKey { get; }
 
     public bool Enabled => options.Enabled;
 
@@ -132,6 +158,53 @@ public sealed class PointsBook : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Phase 176 D5: what the account has at the end of the book, signed, with the hash the book has now at
+    /// <paramref name="knownSeq"/>. Null without a file — a book in memory ends with the process, and every receipt with it.
+    /// </summary>
+    public PointsReceipt? Receipt(string account, long knownSeq)
+    {
+        if (key is null || knownSeq < 0)
+        {
+            return null;
+        }
+
+        lock (gate)
+        {
+            var balance = balances.GetValueOrDefault(account);
+            return balance == 0 && knownSeq == 0 ? null : PointsReceipt.Sign(key, account, balance, seq, head, time.GetUtcNow(), knownSeq, HashAt(knownSeq));
+        }
+    }
+
+    /// <summary>Why a receipt somebody shows is not what this book says, or null when it is.</summary>
+    public string? Problem(PointsReceipt receipt)
+    {
+        if (!receipt.IsSigned())
+        {
+            return "its signature does not match it";
+        }
+
+        if (receipt.Key != PublicKey)
+        {
+            return "it is signed with another key than this coordinator's";
+        }
+
+        var last = Head.Seq;
+        var hash = receipt.Seq == 0 ? PointsChain.Genesis : null;
+        var balance = 0L;
+
+        foreach (var entry in ReadFile(path!).TakeWhile(e => e.Seq <= last && e.Seq <= receipt.Seq))
+        {
+            balance += entry.To == receipt.Account ? entry.MicroPoints : entry.From == receipt.Account ? -entry.MicroPoints : 0;
+            hash = entry.Seq == receipt.Seq ? entry.Hash : null;
+        }
+
+        return hash is null ? $"this book has no entry {receipt.Seq}"
+            : hash != receipt.Hash ? $"this book was changed at or before entry {receipt.Seq}"
+            : balance != receipt.MicroPoints ? $"the account has {balance} micro-points at entry {receipt.Seq} in this book"
+            : null;
+    }
+
     /// <summary>Every account that has earned, most first. <see cref="AccountId.Issuance"/> is the other side, not an account.</summary>
     public IReadOnlyList<PointsBalance> Balances()
     {
@@ -192,6 +265,7 @@ public sealed class PointsBook : BackgroundService
         {
             file?.Dispose();
             file = null;
+            key?.Dispose();
         }
 
         base.Dispose();
@@ -234,6 +308,7 @@ public sealed class PointsBook : BackgroundService
         {
             file.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(entry, Json) + "\n"));
             file.Flush(flushToDisk: true);
+            Mark(entry.Seq, before);
         }
         catch (IOException)
         {
@@ -252,6 +327,37 @@ public sealed class PointsBook : BackgroundService
         head = entry.Hash;
     }
 
+    private void Mark(long entry, long at)
+    {
+        if ((entry - 1) % Stride == 0)
+        {
+            marks.Add(at);
+        }
+    }
+
+    private string? HashAt(long wanted)
+    {
+        if (wanted == seq)
+        {
+            return head;
+        }
+
+        if (wanted == 0)
+        {
+            return PointsChain.Genesis;
+        }
+
+        if (wanted > seq)
+        {
+            return null;
+        }
+
+        string? From(long at) => Lines(path!, at).Take(Stride).Select(Parse).FirstOrDefault(e => e?.Seq == wanted)?.Hash;
+
+        // The marks count one byte for a line's end. A file somebody saved with two is still a good book, and is read from its start.
+        return From(marks[(int)((wanted - 1) / Stride)]) ?? ReadFile(path!).FirstOrDefault(e => e.Seq == wanted)?.Hash;
+    }
+
     private long PendingOf(string account) => pending.Where(p => p.Key.Account == account).Sum(p => p.Value.Micro);
 
     private FileStream Open(string book)
@@ -265,6 +371,7 @@ public sealed class PointsBook : BackgroundService
         {
             DropCutLine(stream, book);
             var line = 0L;
+            var at = 0L;
 
             foreach (var text in Lines(book))
             {
@@ -279,7 +386,9 @@ public sealed class PointsBook : BackgroundService
                         + "or move it away to start a new book.");
                 }
 
-                Apply(entry!);
+                Mark(entry!.Seq, at);
+                at += Encoding.UTF8.GetByteCount(text) + 1;
+                Apply(entry);
             }
 
             stream.Position = stream.Length;
@@ -319,9 +428,11 @@ public sealed class PointsBook : BackgroundService
 
     private static IEnumerable<PointsEntry> ReadFile(string book) => Lines(book).Select(line => Parse(line)).TakeWhile(entry => entry is not null)!;
 
-    private static IEnumerable<string> Lines(string book)
+    private static IEnumerable<string> Lines(string book, long from = 0)
     {
-        using var reader = new StreamReader(new FileStream(book, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), Encoding.UTF8);
+        using var stream = new FileStream(book, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        stream.Position = from;
+        using var reader = new StreamReader(stream, Encoding.UTF8);
 
         while (reader.ReadLine() is { } line)
         {

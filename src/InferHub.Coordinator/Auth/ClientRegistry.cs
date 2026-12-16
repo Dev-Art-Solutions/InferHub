@@ -138,6 +138,13 @@ public sealed class ApiKeyOptionsValidator : IValidateOptions<ApiKeyOptions>
             }
         }
 
+        // Phase 176: one secret for both doors would let every stranger in as one of the operator's own machines.
+        if (!string.IsNullOrWhiteSpace(options.CommunityEnrollmentSecret)
+            && string.Equals(options.CommunityEnrollmentSecret.Trim(), options.NodeEnrollmentSecret?.Trim(), StringComparison.Ordinal))
+        {
+            failures.Add("Auth:CommunityEnrollmentSecret is the same as Auth:NodeEnrollmentSecret. The first is for people you do not know and gives less; use two different secrets.");
+        }
+
         // A flat key that is also a named client's key would resolve to the named client and
         // silently stop being anonymous — surface it instead.
         foreach (var key in options.ApiKeys)

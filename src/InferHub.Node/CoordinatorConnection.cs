@@ -49,7 +49,8 @@ public sealed class CoordinatorConnection(
     Backends.Shards.ShardTunnel? shardTunnel = null,
     Backends.Shards.ShardGroupHost? shardGroups = null,
     Backends.Shards.ShardSeeder? shardSeeds = null,
-    Community.CommunityAccount? community = null) : IAsyncDisposable
+    Community.CommunityAccount? community = null,
+    Community.CommunityReceipts? receipts = null) : IAsyncDisposable
 {
     /// <summary>
     /// Phase 97's catalogue report, one per engine that has a catalogue (99): each has its own hub
@@ -990,6 +991,12 @@ public sealed class CoordinatorConnection(
         });
     }
 
+    /// <summary>
+    /// Phase 176 D4: the owner lent this machine to people who send requests, not to the coordinator's administrator. The calls
+    /// that would manage it have no handler at all, so nothing later can forget to ask.
+    /// </summary>
+    private bool OnlyAnswers => community is { Enabled: true } && !node.Community.Managed;
+
     private void RegisterConnectionHandlers(HubConnection hubConnection)
     {
         hubConnection.On<InferenceJob>("RunJob", job => RunOffDispatch(job.JobId, jobCts => RunJobAsync(job, jobCts)));
@@ -1000,11 +1007,21 @@ public sealed class CoordinatorConnection(
         // held every job sent to this node until it finished — a four-minute colibri convert, a
         // forty-minute Ollama pull. The command reports its outcome on its own progress stream, so it
         // runs off the dispatch — and since phase 107 so do the jobs above (RunOffDispatch).
-        hubConnection.On<ModelCommand>("ExecuteModelCommand", command => Offload(() => RunModelCommandAsync(command)));
-        hubConnection.On<ToolJob>("ExecuteToolJob", job => RunOffDispatch(job.JobId, jobCts => RunToolJobAsync(job, jobCts)));
-        hubConnection.On<ToolJob>("ExecuteStreamingToolJob", job => RunOffDispatch(job.JobId, jobCts => RunStreamingToolJobAsync(job, jobCts)));
-        hubConnection.On<NodeProfile>("ApplyNodeProfile", OnApplyNodeProfile);
-        hubConnection.On("ClearNodeProfile", () => OnApplyNodeProfile(null));
+        if (!OnlyAnswers)
+        {
+            hubConnection.On<ModelCommand>("ExecuteModelCommand", command => Offload(() => RunModelCommandAsync(command)));
+            hubConnection.On<ToolJob>("ExecuteToolJob", job => RunOffDispatch(job.JobId, jobCts => RunToolJobAsync(job, jobCts)));
+            hubConnection.On<ToolJob>("ExecuteStreamingToolJob", job => RunOffDispatch(job.JobId, jobCts => RunStreamingToolJobAsync(job, jobCts)));
+            hubConnection.On<NodeProfile>("ApplyNodeProfile", OnApplyNodeProfile);
+            hubConnection.On("ClearNodeProfile", () => OnApplyNodeProfile(null));
+            hubConnection.On<VectorReplicaAssignment>("AssignVectorReplica", OnAssignVectorReplica);
+            hubConnection.On<VectorReplicaOp>("ApplyVectorOp", OnApplyVectorOp);
+            hubConnection.On<string>("DropVectorReplica", OnDropVectorReplica);
+            hubConnection.On<string>("RequestCorpusSnapshot", OnRequestCorpusSnapshot);
+            hubConnection.On<string>("PromoteCorpusReplica", collection => _ = OnPromoteCorpusReplicaAsync(collection));
+            hubConnection.On<NodeUpdateCommand>("NodeUpdate", command => Offload(() => RunUpdateCommandAsync(command)));
+        }
+
         hubConnection.On<Guid>("CancelJob", CancelJob);
         // Phase 135 D1: who this node may reach and accept through its shard tunnel, decided by the hub. Offloaded: opening
         // forwards is quick, but a SignalR client runs handlers one at a time (107).
@@ -1013,12 +1030,6 @@ public sealed class CoordinatorConnection(
         hubConnection.On<InferHub.Shared.Fit.ShardGroupList>("ShardGroups", list => Offload(() => { shardGroups?.SetGroups(list); return Task.CompletedTask; }));
         // Phase 143 D1: the layers this node will hold in a group, so it can fill its cache from its own copy of the file first.
         hubConnection.On<InferHub.Shared.Fit.ShardSeedList>("ShardSeeds", list => Offload(() => { shardSeeds?.SetSeeds(list); return Task.CompletedTask; }));
-        hubConnection.On<VectorReplicaAssignment>("AssignVectorReplica", OnAssignVectorReplica);
-        hubConnection.On<VectorReplicaOp>("ApplyVectorOp", OnApplyVectorOp);
-        hubConnection.On<string>("DropVectorReplica", OnDropVectorReplica);
-        hubConnection.On<string>("RequestCorpusSnapshot", OnRequestCorpusSnapshot);
-        hubConnection.On<string>("PromoteCorpusReplica", collection => _ = OnPromoteCorpusReplicaAsync(collection));
-        hubConnection.On<NodeUpdateCommand>("NodeUpdate", command => Offload(() => RunUpdateCommandAsync(command)));
 
         hubConnection.Reconnecting += error =>
         {
@@ -1029,7 +1040,24 @@ public sealed class CoordinatorConnection(
         hubConnection.Reconnected += async connectionId =>
         {
             logger.LogInformation("Coordinator connection reconnected as {ConnectionId}", connectionId);
-            await RegisterAsync(lifetime.Token);
+
+            try
+            {
+                await RegisterAsync(lifetime.Token);
+            }
+            catch (Exception ex) when (!lifetime.IsCancellationRequested)
+            {
+                // Phase 176: refused now though not before (its account was blocked, the door is full). Started over with the
+                // usual delay; offloaded, because SignalR waits for this handler before it can close the connection.
+                logger.LogWarning(ex, "The coordinator did not register this node after a reconnect");
+                _ = Offload(async () =>
+                {
+                    Interlocked.CompareExchange(ref connection, null, hubConnection);
+                    await hubConnection.DisposeAsync();
+                    await Task.Delay(coordinator.RetryDelay, lifetime.Token);
+                    await ConnectUntilSuccessfulAsync(lifetime.Token);
+                });
+            }
         };
 
         hubConnection.Closed += async error =>
@@ -1093,7 +1121,20 @@ public sealed class CoordinatorConnection(
                     }
 
                     await ReplaceConnectionAsync(candidate);
-                    await RegisterAsync(cancellationToken);
+
+                    try
+                    {
+                        await RegisterAsync(cancellationToken);
+                    }
+                    catch
+                    {
+                        // Phase 176: a connection the hub refused to register is not one. Left open, the next turn of this
+                        // loop took it for success, and the node sat there without a job or a word.
+                        Interlocked.CompareExchange(ref connection, null, candidate);
+                        await candidate.DisposeAsync();
+                        throw;
+                    }
+
                     EnsureHeartbeatLoop();
                     EnsureModelRefreshLoop();
                     // Phase 131: a sealed node's relay downloads go to the coordinator it is connected to.
@@ -1157,7 +1198,7 @@ public sealed class CoordinatorConnection(
             throw new InvalidOperationException("Coordinator connection has not been built.");
         }
 
-        var inventory = replicaStore.Inventory();
+        var inventory = OnlyAnswers ? [] : replicaStore.Inventory();
         var registration = new NodeRegistration(
             nodeId,
             node.Name,
@@ -1168,7 +1209,7 @@ public sealed class CoordinatorConnection(
             // lowered its concurrency must not spend one registration advertising the higher number.
             profiles.Effective.MaxConcurrency,
             inventory.Count == 0 ? null : inventory,
-            modelCommandExecutor.ManagesModels,
+            modelCommandExecutor.ManagesModels && !OnlyAnswers,
             // Capabilities are declared on the model report, not here (phase-40 D1's note).
             Capabilities: null,
             // This one *is* declared here, because unlike a capability it does not follow from
@@ -1190,7 +1231,7 @@ public sealed class CoordinatorConnection(
             // nothing for every backend but Ollama.
             ModelSlots: node.ModelSlots ?? backend.ModelSlots,
             // Phase 120: the owner's terms, for the console to show; each request is decided live on this side.
-            Management: management?.Terms(),
+            Management: OnlyAnswers ? null : management?.Terms(),
             // Phase 122: said, so the hub can show it and warn when its relay is off.
             Sealed: node.Sealed ? true : null,
             Organisation: string.IsNullOrWhiteSpace(node.Organisation) ? null : node.Organisation.Trim(),
@@ -1199,7 +1240,13 @@ public sealed class CoordinatorConnection(
 
         await connection.InvokeAsync("Register", registration, cancellationToken);
         nextStanding = default; // a coordinator that came back may be a newer one
-        await RequestProfileAsync(cancellationToken);
+        receiptDue = true;
+
+        if (!OnlyAnswers)
+        {
+            await RequestProfileAsync(cancellationToken);
+        }
+
         await ReportModelsAsync(cancellationToken);
         // Phase 101. Here as well as on the model loop, which returns early when the backend cannot list —
         // and a node whose engine is down is still a node an admin may want to update.
@@ -1463,6 +1510,58 @@ public sealed class CoordinatorConnection(
             community.Standing = null;
             nextStanding = DateTimeOffset.UtcNow + TimeSpan.FromHours(1);
             logger.LogWarning("The coordinator does not keep community points ({Error}). Before 3.136 it does not ask senders' consent either", ex.Message);
+            return;
+        }
+
+        await AskReceiptAsync(hub, community.Standing, cancellationToken);
+    }
+
+    private bool receiptDue;
+    private DateTimeOffset noReceiptsUntil;
+
+    /// <summary>
+    /// Phase 176 D5: asked when the balance is another than the one signed for, and after every new connection — a coordinator
+    /// that came back may have come back with another book.
+    /// </summary>
+    private async Task AskReceiptAsync(HubConnection hub, InferHub.Shared.Community.CommunityStanding? standing, CancellationToken cancellationToken)
+    {
+        if (receipts is null || community?.Account is not { } account)
+        {
+            return;
+        }
+
+        var coordinatorUrl = endpoints[endpointIndex];
+        var held = receipts.Of(coordinatorUrl, account);
+        community.Receipt = held;
+
+        if (standing is not { Earning: true } || DateTimeOffset.UtcNow < noReceiptsUntil)
+        {
+            return;
+        }
+
+        if (standing.MicroPoints == (held?.Receipt.MicroPoints ?? 0) && !(receiptDue && held is not null))
+        {
+            return;
+        }
+
+        try
+        {
+            if (await hub.InvokeAsync<InferHub.Shared.Community.PointsReceipt?>("CommunityReceipt", held?.Receipt.Seq ?? 0, cancellationToken) is { } receipt)
+            {
+                receipts.Take(coordinatorUrl, account, receipt);
+                community.Receipt = receipts.Of(coordinatorUrl, account);
+            }
+            else if (held is not null)
+            {
+                logger.LogWarning("The coordinator signed a receipt on {When:u} and signs none now; that one is kept", held.Receipt.At);
+            }
+
+            receiptDue = false;
+        }
+        catch (Microsoft.AspNetCore.SignalR.HubException ex)
+        {
+            noReceiptsUntil = DateTimeOffset.UtcNow + TimeSpan.FromHours(1);
+            logger.LogInformation("The coordinator signs no receipts ({Error}); one before 3.137 does not", ex.Message);
         }
     }
 

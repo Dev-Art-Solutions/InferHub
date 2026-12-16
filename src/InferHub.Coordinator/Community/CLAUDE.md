@@ -18,6 +18,9 @@ owners nobody here knows answer requests whose senders agreed to it, and earn po
 | `CommunityMeter.cs` | what an answer earned and for whom; `Pays` — the kinds that have a rate |
 | `CommunityOptions.cs`, `CommunityEndpoints.cs` | `Community:*` and its validator; `GET /api/admin/community[/ledger]` |
 | `Node/Community/CommunityAccount.cs` | the node's key and account, and what the hub last said it has |
+| `CommunityDoor.cs` | what a guest may be here: places, limits, the rewritten registration; `CommunityDoorFilter.Open`, the methods it may call |
+| `Shared/Community/PointsReceipt.cs` | a signed receipt, `IsSigned`, and `Contradiction` with the next one |
+| `Node/Community/CommunityReceipts.cs` | the last receipt of each coordinator, and the contradictions with both sides |
 
 ## Decisions recorded here
 
@@ -60,12 +63,54 @@ generated ones by the bytes of the answer that arrived. It stops a number with n
 
 **D6 — A group's answer is paid by the layers each worker held** (148 D2's split), to the workers that are community nodes.
 
-**The chain proves order, not honesty.** Whoever holds the file can rewrite all of it and every hash with it. Until 176 gives nodes
-signed receipts, nobody outside would notice. Do not write "tamper-proof" anywhere.
+**The chain proves order, not honesty.** Whoever holds the file can rewrite all of it and every hash with it; since 176 a node that
+holds a receipt notices. Do not write "tamper-proof" anywhere.
 
-**Not done, on purpose:** spending (177); checking answers (178); an enrollment secret with fewer rights (176 — until then a community
-node holds the hub's ordinary one, so let in only people you would give it to); pictures, speech, tools (no rate is argued for
-them); hiding the text (179–181). Points are minted by the operator's rates and are worth nothing anywhere.
+**Not done, on purpose:** spending (177); checking answers (178); pictures, speech, tools (no rate is argued for them); hiding the
+text (179–181). Points are minted by the operator's rates and are worth nothing anywhere.
 
 **Tests:** `CommunityPointsTests` (Shared: accounts, hashes, a changed entry), `CommunityAccountTests` (Node), `CommunityTests`
 (Coordinator: registry, book, rates, endpoints), `CommunityMeshTests` (real hub and nodes: refused without the word, earned with it).
+
+### Phase 176 (a stranger's machine has a door of its own, and holds the coordinator to its book)
+
+`Auth:CommunityEnrollmentSecret` is a second secret that can be published. A machine that comes with it is a **guest**. One that
+comes with the fleet's secret and `Node:Community:Enabled` is still a community node of 175: the operator chose it.
+
+**D1 — Which secret opened the connection decides, and a guest is heard only on a list (load-bearing).** `CommunityDoorFilter` is a hub
+filter with the methods a guest may call; **a new `NodeHub` method is closed to guests until it is added there.** What is not on the list
+is dropped without an error, because every node reports its tools and asks for a profile. Rejected: a check in each method that
+gives something away — the next one would be the hole. `NodeAuthFilter.IsAuthorized(HttpContext)` does not know the second secret, so
+the relay and every later HTTP door for nodes are closed. It is checked before `Identity:Require`, which is about the operator's
+own machines; a presented certificate that fails is still refused first (127 D4). The node has no setting for it: the owner puts the
+secret they were given in `Coordinator:EnrollmentSecret`.
+
+**D2 — A guest's registration is rewritten, not trusted.** Its id becomes `guest-` + a hash of account and id: half of this hub is keyed
+on the node id, and a guest that could choose it would take a node's profile, affinity or place. `CommunityDoor.Admit` writes the
+registration out field by field, so a field a later phase adds is not taken. No labels (they select profiles), replicas,
+organisation, tools, management or limits. The same machine on a new connection replaces its old one. Without `Node:Community:Enabled`
+it is refused with that sentence: the secret is not the owner's yes. A refused registration is answered and closed two seconds
+later, because a connection aborted at once loses the reason.
+
+**D3 — `MaxNodes`, `NodesPerAccount`, `RequestsPerNode`, `ModelsPerNode`, `Blocked`.** A new account is free, so the limit that holds is
+`MaxNodes`, and it counts connections: one that does not register in 30 s is closed. Rejected: a limit per address, which a family or a
+provider shares. **An account is claimed, not proved** (177): somebody who knows another's account can earn for it and take its places.
+
+**D4 — A community node takes work from its coordinator, and nothing else.** The other half of the door: a coordinator its owner does
+not know could delete models, push a profile, start an update. Unless `Node:Community:Managed`, `CoordinatorConnection` registers no
+handler for those calls and declares no model management. Rejected: asking the coordinator whether this is a guest — it is the one
+not trusted here. This changed 175, where an admin could name a community node for a profile. `Node:Shards` keeps its own yes.
+
+**D5 — A receipt is a balance, the last entry's hash, and the hash at the entry of the receipt before.** P-256 over the same
+length-prefixed fields as the book, key in `receipt-key.pem` beside it. The node sends the entry its receipt names; the hub signs what
+the book has there now. Another hash, no such entry, or another key is a dispute: logged, shown to the owner, kept with both receipts.
+**One receipt is enough**, because a hash fixes everything before it. Asked when the balance changed and after every new connection.
+Rejected: a receipt per entry (grows on every volunteer's machine); the entries between two receipts (other people's accounts).
+Nothing is signed for a book in memory: each restart would look like a rewrite. An operator who restores an older copy is told on by
+every node, which is right: points were lost.
+
+**What a receipt does not catch:** points never written to the book; entries after the last receipt; two books shown to two owners
+(182 publishes one hash for all). It proves what was signed, not that it was fair.
+
+**Tests:** `CommunityDoorTests` (Coordinator), `CommunityReceiptsTests` (Node), `CommunityDoorMeshTests` (real hub and node), and the
+receipt and hash-format tests in `CommunityPointsTests`.

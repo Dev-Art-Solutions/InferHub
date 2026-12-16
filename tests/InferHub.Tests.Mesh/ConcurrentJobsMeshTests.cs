@@ -12,6 +12,7 @@ using InferHub.Node.Vector;
 using InferHub.Shared.Contracts;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -176,6 +177,12 @@ public class ConcurrentJobsMeshTests
         private bool certificate;
         private InferHub.Node.Configuration.EgressCheck? egress;
         private bool community;
+        private bool guest;
+
+        /// <summary>Phase 176: the secret of the door for strangers, and the receipts the node holds.</summary>
+        public const string GuestSecret = "guest-mesh-secret";
+
+        public InferHub.Node.Community.CommunityReceipts? Receipts { get; private set; }
 
         /// <summary>Phase 175: the node's account, when it runs for the community.</summary>
         public InferHub.Node.Community.CommunityAccount? Community { get; private set; }
@@ -191,7 +198,8 @@ public class ConcurrentJobsMeshTests
             bool certificate = false,
             bool waitForRegistration = true,
             InferHub.Node.Configuration.EgressCheck? egress = null,
-            bool community = false)
+            bool community = false,
+            bool guest = false)
         {
             var mesh = new JobMesh
             {
@@ -201,7 +209,8 @@ public class ConcurrentJobsMeshTests
                 map = map,
                 certificate = certificate,
                 egress = egress,
-                community = community
+                community = community,
+                guest = guest
             };
             mesh.Backend.ModelSlots = backendSlots;
             await mesh.StartCoordinatorAsync();
@@ -228,8 +237,9 @@ public class ConcurrentJobsMeshTests
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
 
-            builder.Services.AddSignalR();
-            builder.Services.AddSingleton<IOptionsMonitor<ApiKeyOptions>>(new ApiKeyMonitor(new ApiKeyOptions { NodeEnrollmentSecret = Secret }));
+            builder.Services.AddSignalR().AddHubOptions<NodeHub>(options => options.AddFilter<InferHub.Coordinator.Community.CommunityDoorFilter>());
+            builder.Services.AddSingleton<InferHub.Coordinator.Community.CommunityDoorFilter>();
+            builder.Services.AddSingleton<IOptionsMonitor<ApiKeyOptions>>(new ApiKeyMonitor(new ApiKeyOptions { NodeEnrollmentSecret = Secret, CommunityEnrollmentSecret = GuestSecret }));
             builder.Services.AddSingleton<NodeAuthFilter>();
             builder.Services.AddSingleton<INodeRegistry>(Registry);
             builder.Services.AddSingleton<IProfileRegistry>(new ProfileRegistry(new NoProfileStore(), NullLogger<ProfileRegistry>.Instance));
@@ -271,7 +281,7 @@ public class ConcurrentJobsMeshTests
             var coordinatorOptions = Options.Create(new CoordinatorOptions
             {
                 Url = app.Urls.First(),
-                EnrollmentSecret = Secret,
+                EnrollmentSecret = guest ? GuestSecret : Secret,
                 EnrollmentToken = enrollmentToken,
                 // Phase 175: what the account holds is asked on a heartbeat.
                 HeartbeatInterval = community ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(30),
@@ -294,6 +304,13 @@ public class ConcurrentJobsMeshTests
                     NullLogger<InferHub.Node.Community.CommunityAccount>.Instance)
                 : null;
 
+            Receipts = community
+                ? new InferHub.Node.Community.CommunityReceipts(
+                    Options.Create(new NodeOptions { DataDirectory = Path.Combine(scratch, "node"), Community = new NodeCommunityOptions { Enabled = true } }),
+                    new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { ContentRootPath = scratch },
+                    NullLogger<InferHub.Node.Community.CommunityReceipts>.Instance)
+                : null;
+
             node = new CoordinatorConnection(
                 coordinatorOptions,
                 nodeOptions,
@@ -312,7 +329,8 @@ public class ConcurrentJobsMeshTests
                 NullLogger<CoordinatorConnection>.Instance,
                 credential: Credential,
                 egress: egress,
-                community: Community);
+                community: Community,
+                receipts: Receipts);
 
             if (!waitForRegistration)
             {

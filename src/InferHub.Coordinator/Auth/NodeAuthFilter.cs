@@ -15,6 +15,11 @@ public sealed class NodeAuthFilter(
     /// <summary>Phase 127: the node id a connection proved with its certificate, kept on the hub context for <c>Register</c>.</summary>
     public const string CertifiedNodeKey = "InferHub.CertifiedNode";
 
+    /// <summary>Phase 176 D1: set on a hub context that opened with the community's secret. Never set for an HTTP door.</summary>
+    public const string GuestKey = "InferHub.CommunityGuest";
+
+    public static bool IsGuest(HubCallerContext context) => context.Items.ContainsKey(GuestKey);
+
     public bool IsAuthorized(HubCallerContext context)
     {
         var http = context.GetHttpContext();
@@ -28,8 +33,17 @@ public sealed class NodeAuthFilter(
                 return false;
         }
 
+        var presented = ResolvePresentedSecret(context);
+
+        // Before Identity:Require, which is about the operator's own machines: this secret never makes one of them.
+        if (presented is not null && options.CurrentValue.CommunityEnrollmentSecret?.Trim() is { Length: > 0 } community && Same(presented, community))
+        {
+            context.Items[GuestKey] = true;
+            return true;
+        }
+
         return !RequiresCertificate(context.ConnectionId, http?.Connection.RemoteIpAddress)
-            && IsAuthorized(ResolvePresentedSecret(context), context.ConnectionId, http?.Connection.RemoteIpAddress);
+            && IsAuthorized(presented, context.ConnectionId, http?.Connection.RemoteIpAddress);
     }
 
     /// <summary>
@@ -121,13 +135,7 @@ public sealed class NodeAuthFilter(
             return false;
         }
 
-        Span<byte> presentedHash = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(presented), presentedHash);
-
-        Span<byte> expectedHash = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(expected), expectedHash);
-
-        if (!CryptographicOperations.FixedTimeEquals(presentedHash, expectedHash))
+        if (!Same(presented, expected))
         {
             logger.LogWarning(
                 "Refusing node connection {ConnectionId} from {RemoteIp}: invalid enrollment secret",
@@ -138,6 +146,9 @@ public sealed class NodeAuthFilter(
 
         return true;
     }
+
+    private static bool Same(string presented, string expected) =>
+        CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(presented)), SHA256.HashData(Encoding.UTF8.GetBytes(expected)));
 
     private static string? ResolvePresentedSecret(HubCallerContext context)
     {

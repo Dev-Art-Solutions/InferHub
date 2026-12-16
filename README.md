@@ -250,6 +250,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 163 | [Tool weights for a sealed node](#tool-weights-for-a-sealed-node-v3124) — `Tools:AllowModelDownload` on a sealed node with a coordinator: Whisper, Piper, the reranker and the picture models fetch their weights through the hub's relay, its cache and its supply, and never hold the node's secret (done) | `v3.124.0` |
 | 164 | [Tool workers on Windows answer their first request](#tools-on-a-node-v39) — the reference library reads the protocol from a private copy of the pipe, so a worker loading numpy on Windows no longer waits 300 s for the node's next frame; Whisper falls back to the CPU at load when the card has no CUDA runtime (done) | `v3.125.0` |
 | 175 | [Machines that work for others, and earn points](#machines-that-work-for-others-and-earn-points-v3136) — `Node:Community:Enabled`: a machine answers requests of people who agreed to it (`X-InferHub-Community: accept`), and `Community:Enabled` keeps what it earned in a book anybody can check (done) | `v3.136.0` |
+| 176 | [A door for strangers, and receipts](#a-door-for-strangers-and-receipts-v3137) — `Auth:CommunityEnrollmentSecret`: a secret you can publish, for machines that only answer requests; the coordinator signs a receipt for what each earned, and a node notices when the book was rewritten (done) | `v3.137.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1619,14 +1620,70 @@ their hashes, and the console has a *Community points* section.
 
 **Know before you turn it on:**
 
-- A community node still connects with the coordinator's ordinary `Auth:NodeEnrollmentSecret`. Let in people you
-  would give it to. A separate door for strangers is the next release.
+- A machine that connects with `Auth:NodeEnrollmentSecret` has the rights of your own machines. Give people you do not know
+  the [community secret](#a-door-for-strangers-and-receipts-v3137) instead.
 - Nothing checks yet whether an answer is *good*, only that it arrived.
-- The chain shows a line changed by itself. Somebody who holds the file can rewrite all of it.
+- The chain shows a line changed by itself. Somebody who holds the file can rewrite all of it; a node that holds a
+  [receipt](#a-door-for-strangers-and-receipts-v3137) notices.
 - A crash loses the points of the last window (`Community:EntrySeconds`, 60); a normal stop writes them.
 - `Community:Enabled` does not start together with `Cluster:Enabled`.
 - A coordinator older than 3.136 does not ask the sender. The node logs a warning when it meets one.
 - **Points are not money.** Nothing can be bought with them yet.
+
+### A door for strangers, and receipts (v3.137+)
+
+`Auth:NodeEnrollmentSecret` is the secret of your own machines: whoever has it can register as one of them. For people you
+do not know there is a second secret, which you can publish:
+
+```jsonc
+// the coordinator
+"Auth": { "CommunityEnrollmentSecret": "join-our-community" }
+// a stranger's machine: the same setting as always, and the owner's yes
+"Coordinator": { "Url": "https://hub.example.com/", "EnrollmentSecret": "join-our-community" },
+"Node": { "Community": { "Enabled": true } }
+```
+
+A machine that comes with it is a **guest**. It can register, say which models it has, answer requests whose senders
+accepted that (`X-InferHub-Community: accept`), and ask what its account earned. Everything else it sends is ignored:
+
+- It cannot read a profile, download through the relay, hold a replica, offer tools or join a shard group.
+- Its id here is `guest-…`, made from its account and its own id, so it cannot pass for another node. Its labels and its
+  organisation are not taken.
+- Without `Node:Community:Enabled=true`, or without an account, it is refused and the reason is in the node's log.
+
+| `Community:Door:` | Default | |
+|---|---|---|
+| `MaxNodes` | 100 | Guests connected at once. The limit that holds: a new account costs nothing. |
+| `NodesPerAccount` | 4 | |
+| `RequestsPerNode` | 2 | Requests one guest works on at once. A node that says fewer gets fewer. |
+| `ModelsPerNode` | 100 | How many of its models are listed. |
+| `Blocked` | `[]` | Accounts whose nodes are refused from their next connection. `POST /api/admin/nodes/{id}/deregister` drops one now. |
+
+**The machine's owner is protected too.** A community node takes requests from its coordinator and nothing else: it does not
+listen to model commands, profiles, replicas or updates. `Node:Community:Managed=true` gives those back, for a coordinator
+you trust with the machine. In 3.136 they were always on.
+
+**Receipts.** The coordinator signs what an account has: the points, the book's last entry and its hash. The node keeps the
+last receipt in `<Node:DataDirectory>/community/receipts.json`, and the next one has to repeat the hash the book had then. If
+the book was rewritten, cut short, replaced by an older copy or signed with another key, the two do not agree: the node logs
+an error, shows it under `community.receipt.disputes` in `GET /api/control/status`, and keeps both receipts. Both are signed
+by the coordinator, so the owner can show them to anybody.
+
+```http
+POST /api/admin/community/receipt      { …a receipt somebody shows you… }
+
+{ "agrees": false, "problem": "this book was changed at or before entry 5" }
+```
+
+**Know before you open the door:**
+
+- **Keep `receipt-key.pem` with the book** (`Community:DataDirectory`) and back up both together. With a new key, or an older
+  copy of the book, every node tells its owner.
+- A receipt shows that the book changed, not that it was fair: points never written, or lost after the last receipt, leave no trace.
+- An account is claimed, not yet proved with its key. Somebody who knows yours can work in your name, and take its places.
+- Answers are still not checked. The three limits stop a crowd, not a flood of messages from one machine: put the hub behind
+  a proxy with limits if you publish the secret widely.
+- Without a file (`Community:Persistence=none`) there are no receipts.
 
 ### A long answer as a job you can follow (v3.103+)
 

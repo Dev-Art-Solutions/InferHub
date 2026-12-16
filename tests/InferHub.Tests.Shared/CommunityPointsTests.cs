@@ -59,6 +59,70 @@ public sealed class CommunityPointsTests
     }
 
     [Fact]
+    public void TheHashIsTheDocumentedOneSoABookCanBeReadInAnyLanguage()
+    {
+        // Computed outside .NET: SHA-256 of "inferhub-points-v1" and each field as |bytes:value.
+        var entry = PointsChain.Seal(1, DateTimeOffset.FromUnixTimeMilliseconds(1765879200123), PointsEntry.Earn, AccountId.Issuance,
+            "ih1" + new string('a', 39), 1_250_000, new PointsWork("модел:8b", "chat", 2, 100, 300), PointsChain.Genesis);
+
+        Assert.Equal("3d02e2ccfacf27edc37ababa47c73d59146a04ff49af169c3438c1f7b3911e7d", entry.Hash);
+    }
+
+    [Fact]
+    public void AReceiptIsGoodOnlyAsItWasSigned()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var hash = new string('a', 64);
+        var receipt = PointsReceipt.Sign(key, NewAccount(), 5_000, 7, hash, DateTimeOffset.UtcNow.AddTicks(1234), 3, hash);
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var back = JsonSerializer.Deserialize<PointsReceipt>(JsonSerializer.Serialize(receipt, web), web)!;
+
+        Assert.Equal(receipt, back);
+        Assert.True(back.IsSigned());
+
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        PointsReceipt[] changed =
+        [
+            receipt with { MicroPoints = 5_001 },
+            receipt with { Account = NewAccount() },
+            receipt with { Seq = 8 },
+            receipt with { Hash = new string('b', 64) },
+            receipt with { At = receipt.At.AddSeconds(1) },
+            receipt with { KnownSeq = 4 },
+            receipt with { KnownHash = null },
+            receipt with { Key = Convert.ToBase64String(other.ExportSubjectPublicKeyInfo()) },
+            receipt with { Key = "not a key" },
+            receipt with { Key = null! },
+            receipt with { Signature = "" }
+        ];
+
+        Assert.All(changed, r => Assert.False(r.IsSigned()));
+    }
+
+    [Fact]
+    public void TheNextReceiptRepeatsWhatTheLastOneFixedOrContradictsIt()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var account = NewAccount();
+        string Hash(char c) => new(c, 64);
+        PointsReceipt Sign(long points, long seq, char hash, long known, char? at, ECDsa? by = null) =>
+            PointsReceipt.Sign(by ?? key, account, points, seq, Hash(hash), DateTimeOffset.UtcNow, known, at is { } c ? Hash(c) : null);
+
+        var held = Sign(5_000, 7, 'a', 0, '0');
+
+        Assert.Null(held.Contradiction(Sign(9_000, 12, 'b', 7, 'a')));
+        Assert.Null(held.Contradiction(Sign(5_000, 7, 'a', 7, 'a')));
+        Assert.Null(held.Contradiction(Sign(1_000, 12, 'b', 7, 'a'))); // points can be spent one day; the book is what must hold
+
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Assert.Contains("another key", held.Contradiction(Sign(9_000, 12, 'b', 7, 'a', other)));
+        Assert.Contains("no longer has entry 7", held.Contradiction(Sign(0, 2, 'b', 7, null)));
+        Assert.Contains("changed at or before entry 7", held.Contradiction(Sign(9_000, 12, 'b', 7, 'c')));
+        Assert.Contains("asked about entry 7", held.Contradiction(Sign(9_000, 12, 'b', 3, 'a')));
+        Assert.Contains("another balance", held.Contradiction(Sign(4_000, 7, 'a', 7, 'a')));
+    }
+
+    [Fact]
     public void AnyChangedFieldOrMissingEntryIsFound()
     {
         var first = PointsChain.Seal(1, DateTimeOffset.UtcNow, PointsEntry.Earn, AccountId.Issuance, NewAccount(), 500, new PointsWork("m", "chat", 1, 2, 3), PointsChain.Genesis);

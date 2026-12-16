@@ -90,6 +90,12 @@ public sealed class NodeCommunityOptions
 {
     public bool Enabled { get; set; }
 
+    /// <summary>
+    /// Phase 176 D4: also let the coordinator manage this machine as one of its own — pull and delete models, push a profile,
+    /// keep replicas, start an update. Off: it is sent requests to answer, and nothing else is listened to.
+    /// </summary>
+    public bool Managed { get; set; }
+
     /// <summary>Whose the points are: the account another machine of the same person shows. Empty: one made here, with its key.</summary>
     public string? Account { get; set; }
 }
