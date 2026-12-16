@@ -57,6 +57,10 @@ holding `smollm:135m`, and a guest whose owner had not said yes.
 - The whole book was written again with a tenth of the points and every hash right. The coordinator started and found nothing
   wrong; the node reported "the book was changed at or before entry 3", and the coordinator, shown the old receipt, said the same.
 
+**The published images.** `ghcr.io/dev-art-solutions/inferhub-coordinator:3.137.0` and `inferhub-node:3.137.0` (revision `2ae081b`),
+run as containers with the book on a named volume, over the same Ollama: the same checks passed. `receipt-key.pem` is readable by
+its owner only, the book survived a killed coordinator, and a `3.136.0` node came in as a guest.
+
 The full test suite passed: 3 502 tests, 83 skipped (they need a database or other hardware).
 
 ## Not established
