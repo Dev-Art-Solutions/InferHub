@@ -57,6 +57,22 @@ public sealed class CommunityAccount
     /// <summary>Where the key is, or null when the account was named in the configuration.</summary>
     public string? KeyFile { get; }
 
+    /// <summary>
+    /// Phase 177 D1: a token that lets requests spend this account's points at the coordinator whose receipt key has the fingerprint
+    /// <paramref name="coordinator"/>, until <paramref name="expires"/>. Null when this machine does not hold the key — the account
+    /// was named in the configuration, and its key is on the machine that made it.
+    /// </summary>
+    public string? CreateToken(string coordinator, DateTimeOffset expires)
+    {
+        if (KeyFile is null || !File.Exists(KeyFile))
+        {
+            return null;
+        }
+
+        using var key = OwnerOnlyKey.LoadOrCreate(KeyFile, out _);
+        return PointsToken.Create(key, coordinator, expires);
+    }
+
     /// <summary>Phase 176: the last receipt of the coordinator this node is connected to; null until it signed one.</summary>
     public HeldReceipt? Receipt
     {

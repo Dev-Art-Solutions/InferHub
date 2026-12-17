@@ -156,7 +156,7 @@ internal static class EmbedEdge
                 // Phase 175 D1, found on a live hub: this door answered 503 for a model whose holders are all up and waiting for a yes.
                 if (!context.CommunityAccepted && (registry as NodeRegistry)?.HeldOnlyByCommunity(ex.Model) == true)
                 {
-                    return new Outcome(Ending.Refused, null, StatusCodes.Status403Forbidden, Community.CommunityConsent.Refusal(ex.Model));
+                    return new Outcome(Ending.Refused, null, Community.CommunityConsent.RefusalStatus, Community.CommunityConsent.Refusal(ex.Model));
                 }
 
                 var (message, retryAfter) = InferenceCore.WhyNoHolderServes(ex.Model, holders, registry);
@@ -166,6 +166,11 @@ internal static class EmbedEdge
 
             logger.LogWarning("No embedding node available for model {Model}", ex.Model);
             return new Outcome(Ending.NoModel, null, StatusCodes.Status404NotFound, ex.Message);
+        }
+        catch (Community.PointsShortException ex)
+        {
+            // Phase 177 D2: the account cannot hold what this embedding would cost on a community node; nothing ran.
+            return new Outcome(Ending.Refused, null, StatusCodes.Status402PaymentRequired, ex.Message);
         }
         catch (EmbeddingUnavailableException ex)
         {

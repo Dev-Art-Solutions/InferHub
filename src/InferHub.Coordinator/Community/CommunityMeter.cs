@@ -27,7 +27,62 @@ public sealed class CommunityMeter(PointsBook book, INodeRegistry registry, IOpt
         }
 
         var earners = Earners(node, model);
-        return earners.Count == 0 ? null : new CommunityWork(this, job.Kind, model, Encoding.UTF8.GetByteCount(job.RequestJson), earners);
+
+        if (earners.Count == 0)
+        {
+            return null;
+        }
+
+        var requestBytes = Encoding.UTF8.GetByteCount(job.RequestJson);
+
+        if (!book.Spending)
+        {
+            return new CommunityWork(this, job.Kind, model, requestBytes, earners);
+        }
+
+        // Phase 177 D2: the most this can cost, held before it is sent. The registry sends nothing to a community node without a
+        // payer here, so a missing one is a path that skipped it — refused, never answered for free.
+        var payer = CommunityConsent.Payer
+            ?? throw new PointsShortException($"this coordinator charges points for community work, and this request carries no {CommunityConsent.PointsHeader}");
+        var generated = capability == CapabilityKinds.Embed ? 0 : GeneratedAskedFor(job.RequestJson) ?? options.Value.Spending.GeneratedTokensHeld;
+        var share = earners.Sum(e => e.Share);
+        var most = Math.Max(1, options.Value.Rates.MicroPoints(model, requestBytes, generated, share));
+
+        if (book.Hold(payer, most, out var available) is not { } hold)
+        {
+            throw new PointsShortException(
+                $"account {payer} has {available / (decimal)PointsChain.MicroPerPoint} points to spend, and this request holds up to "
+                + $"{most / (decimal)PointsChain.MicroPerPoint} for model '{model}' ({generated} generated tokens; ask for fewer with max_tokens or num_predict)");
+        }
+
+        return new CommunityWork(this, job.Kind, model, requestBytes, earners, new CommunityHold(hold, most, payer));
+    }
+
+    /// <summary>What the request itself caps the answer at: Ollama's <c>options.num_predict</c>, or OpenAI's names for it.</summary>
+    internal static long? GeneratedAskedFor(string requestJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(requestJson);
+            var root = document.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            static long? Positive(JsonElement element, string name) =>
+                element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var count) && count > 0
+                    ? count
+                    : null;
+
+            return (root.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Object ? Positive(options, "num_predict") : null)
+                ?? Positive(root, "max_completion_tokens") ?? Positive(root, "max_tokens");
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>D6: a running group's workers by the layers each holds; any other model is the node's own. Only community nodes with an account earn.</summary>
@@ -59,19 +114,48 @@ public sealed class CommunityMeter(PointsBook book, INodeRegistry registry, IOpt
         return earners;
     }
 
-    internal void Pay(string kind, string model, long prompt, long generated, IReadOnlyList<(string Account, decimal Share)> earners)
+    internal void Pay(string kind, string model, long prompt, long generated, IReadOnlyList<(string Account, decimal Share)> earners, CommunityHold? hold)
     {
-        foreach (var (account, share) in earners)
+        if (hold is null)
         {
-            book.Earn(account, model, kind, options.Value.Rates.MicroPoints(model, prompt, generated, share), prompt, generated);
+            foreach (var (account, share) in earners)
+            {
+                book.Earn(account, model, kind, options.Value.Rates.MicroPoints(model, prompt, generated, share), prompt, generated);
+            }
+
+            return;
         }
+
+        var pay = earners.Select(e => (e.Account, options.Value.Rates.MicroPoints(model, prompt, generated, e.Share))).ToArray();
+        book.Settle(hold.Id, hold.MicroPoints, hold.Payer, model, kind, pay, prompt, generated);
     }
+
+    internal void Release(CommunityHold hold) => book.Release(hold.Id);
 }
 
+/// <summary>Phase 177 D2: points set aside for one request, by the account that pays for it.</summary>
+public sealed record CommunityHold(Guid Id, long MicroPoints, string Payer);
+
+/// <summary>Phase 177: the request cannot pay for the community work it would be sent to. A 402, with what the account has.</summary>
+public sealed class PointsShortException(string message) : Exception(message);
+
 /// <summary>One job on its way. A job's pieces arrive one after another on its node's connection, so this needs no lock.</summary>
-public sealed class CommunityWork(CommunityMeter meter, string kind, string model, long requestBytes, IReadOnlyList<(string Account, decimal Share)> earners)
+public sealed class CommunityWork(
+    CommunityMeter meter, string kind, string model, long requestBytes, IReadOnlyList<(string Account, decimal Share)> earners, CommunityHold? hold = null)
 {
     private long answerBytes;
+    private int closed;
+
+    public CommunityHold? Hold => hold;
+
+    /// <summary>Phase 177: the job ended without its answer — what it held is available again. Once; a finished job releases nothing.</summary>
+    public void Release()
+    {
+        if (Interlocked.Exchange(ref closed, 1) == 0 && hold is not null)
+        {
+            meter.Release(hold);
+        }
+    }
 
     /// <summary>A piece of the answer that is not the last.</summary>
     public void Saw(string? responseJson) => Read(responseJson, out _, out _);
@@ -79,13 +163,22 @@ public sealed class CommunityWork(CommunityMeter meter, string kind, string mode
     /// <summary>D5: the node's own counts, never more than the bytes that went to it and came back.</summary>
     public void Finish(string? responseJson)
     {
+        if (Interlocked.Exchange(ref closed, 1) != 0)
+        {
+            return;
+        }
+
         Read(responseJson, out var prompt, out var generated);
         prompt = Math.Min(prompt, requestBytes);
         generated = Math.Min(generated, answerBytes);
 
         if (prompt + generated > 0)
         {
-            meter.Pay(kind, model, prompt, generated, earners);
+            meter.Pay(kind, model, prompt, generated, earners, hold);
+        }
+        else if (hold is not null)
+        {
+            meter.Release(hold);
         }
     }
 

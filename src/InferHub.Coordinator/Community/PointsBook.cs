@@ -7,7 +7,13 @@ using Microsoft.Extensions.Options;
 
 namespace InferHub.Coordinator.Community;
 
-public sealed record PointsBalance(string Account, long MicroPoints, long PendingMicroPoints);
+/// <param name="PendingMicroPoints">Earned less spent in the window not yet written.</param>
+/// <param name="HeldMicroPoints">Phase 177: held for requests on their way; not spent, and not available either.</param>
+public sealed record PointsBalance(string Account, long MicroPoints, long PendingMicroPoints, long HeldMicroPoints = 0)
+{
+    /// <summary>What a request may hold now: the book's balance, less what is spent and not written, less what is held.</summary>
+    public long AvailableMicroPoints => MicroPoints + Math.Min(0, PendingMicroPoints) - HeldMicroPoints;
+}
 
 /// <summary>
 /// Phase 175 D4: the book. Entries are only ever appended — to <c>points.jsonl</c> under <c>Community:DataDirectory</c>, or in
@@ -35,11 +41,15 @@ public sealed class PointsBook : BackgroundService
     private readonly Dictionary<string, long> balances = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Account, string Model, string Kind), Tally> pending = [];
     private readonly List<long> marks = [];
+    private readonly Dictionary<string, long> spent = new(StringComparer.Ordinal);
+    private readonly Dictionary<Guid, Held> holds = [];
     private readonly string? path;
     private readonly ECDsa? key;
     private FileStream? file;
     private long seq;
     private string head = PointsChain.Genesis;
+
+    private sealed record Held(string Account, long MicroPoints, DateTimeOffset Lapses);
 
     private sealed class Tally
     {
@@ -83,6 +93,28 @@ public sealed class PointsBook : BackgroundService
 
     public bool Enabled => options.Enabled;
 
+    public int SpendingTokenMaxDays => options.Spending.TokenMaxDays;
+
+    /// <summary>Phase 177: requests pay for community work, and points appear only by <see cref="Grant"/>.</summary>
+    public bool Spending => options is { Enabled: true, Spending.Enabled: true } && PublicKey is not null;
+
+    /// <summary>What a token must name to be taken here: the fingerprint of the receipt key, which a node already compares.</summary>
+    public string? Fingerprint => PublicKey is { } key ? PointsReceipt.Fingerprint(key) : null;
+
+    /// <summary>Where an earning comes from: what requests spent while spending is on (D4), the operator's rates otherwise (175).</summary>
+    private string EarnedFrom => Spending ? AccountId.Clearing : AccountId.Issuance;
+
+    /// <summary>All that is held now, over every account.</summary>
+    public long HeldMicroPoints
+    {
+        get
+        {
+            lock (gate)
+            {
+                return holds.Values.Sum(h => h.MicroPoints);
+            }
+        }
+    }
     public (long Seq, string Hash) Head
     {
         get
@@ -116,23 +148,112 @@ public sealed class PointsBook : BackgroundService
 
         lock (gate)
         {
-            if (!pending.TryGetValue((account, model, kind), out var tally))
-            {
-                pending[(account, model, kind)] = tally = new Tally();
-            }
-
-            tally.Micro += microPoints;
-            tally.Requests++;
-            tally.Prompt += promptTokens;
-            tally.Generated += generatedTokens;
+            AddTally(account, model, kind, microPoints, promptTokens, generatedTokens);
         }
     }
 
+    /// <summary>
+    /// Phase 177 D2: sets aside <paramref name="microPoints"/> of the account for one request before it is sent. Null when the
+    /// account has less than that available; <paramref name="available"/> says how much it has.
+    /// </summary>
+    public Guid? Hold(string account, long microPoints, out long available)
+    {
+        lock (gate)
+        {
+            Lapse();
+            available = AvailableOf(account);
+
+            if (!Spending || microPoints <= 0 || microPoints > available)
+            {
+                return null;
+            }
+
+            var id = Guid.NewGuid();
+            holds[id] = new Held(account, microPoints, time.GetUtcNow().AddMinutes(options.Spending.HoldMinutes));
+            return id;
+        }
+    }
+
+    /// <summary>A request that ended without an answer: what it held is available again, and nothing moved.</summary>
+    public void Release(Guid hold)
+    {
+        lock (gate)
+        {
+            holds.Remove(hold);
+        }
+    }
+
+    /// <summary>
+    /// Phase 177 D2/D4: the answer arrived. The payer spends what the work cost — never more than it held — and the workers earn it,
+    /// both in the window's tally; in the book the payer pays <see cref="AccountId.Clearing"/> and clearing pays the workers.
+    /// A hold that lapsed meanwhile pays from what the account still has, up to what it held.
+    /// </summary>
+    public long Settle(Guid hold, long heldMicroPoints, string payer, string model, string kind, IReadOnlyList<(string Account, long MicroPoints)> pay,
+        long promptTokens, long generatedTokens)
+    {
+        lock (gate)
+        {
+            var cap = holds.Remove(hold, out var held) ? held.MicroPoints : Math.Clamp(AvailableOf(payer), 0, heldMicroPoints);
+            var total = pay.Sum(p => Math.Max(0, p.MicroPoints));
+
+            if (!Spending || total <= 0 || cap <= 0)
+            {
+                return 0;
+            }
+
+            var paid = 0L;
+
+            foreach (var (account, micro) in pay.Where(p => p.MicroPoints > 0))
+            {
+                // Scaled down together when the answer cost more than was held: whole micro-points, rounded towards the payer.
+                var share = total > cap ? (long)((decimal)micro * cap / total) : micro;
+
+                if (share > 0)
+                {
+                    AddTally(account, model, kind, share, promptTokens, generatedTokens);
+                    paid += share;
+                }
+            }
+
+            if (paid > 0)
+            {
+                spent[payer] = spent.GetValueOrDefault(payer) + paid;
+            }
+
+            return paid;
+        }
+    }
+
+    /// <summary>Phase 177 D3: points the operator puts into an account — the one way points appear. Written at once.</summary>
+    public PointsEntry Grant(string account, long microPoints)
+    {
+        if (!Enabled || microPoints <= 0)
+        {
+            throw new InvalidOperationException("a grant needs Community:Enabled and a positive amount");
+        }
+
+        lock (gate)
+        {
+            var entry = PointsChain.Seal(seq + 1, time.GetUtcNow(), PointsEntry.Grant, AccountId.Issuance, account, microPoints, null, head);
+            Append(entry);
+            Apply(entry);
+            return entry;
+        }
+    }
     /// <summary>Writes the window: one entry per account, model and kind, in an order that does not say who answered first.</summary>
     public void Write()
     {
         lock (gate)
         {
+            // What was spent first, then what was earned from it: clearing is back at zero once both are written.
+            foreach (var payer in spent.Keys.Order(StringComparer.Ordinal).ToArray())
+            {
+                var entry = PointsChain.Seal(seq + 1, time.GetUtcNow(), PointsEntry.Spend, payer, AccountId.Clearing, spent[payer], null, head);
+                Append(entry);
+                Apply(entry);
+                spent.Remove(payer);
+            }
+
             var keys = pending.Keys
                 .OrderBy(k => k.Account, StringComparer.Ordinal).ThenBy(k => k.Model, StringComparer.Ordinal).ThenBy(k => k.Kind, StringComparer.Ordinal)
                 .ToArray();
@@ -140,7 +261,7 @@ public sealed class PointsBook : BackgroundService
             foreach (var key in keys)
             {
                 var tally = pending[key];
-                var entry = PointsChain.Seal(seq + 1, time.GetUtcNow(), PointsEntry.Earn, AccountId.Issuance, key.Account, tally.Micro,
+                var entry = PointsChain.Seal(seq + 1, time.GetUtcNow(), PointsEntry.Earn, EarnedFrom, key.Account, tally.Micro,
                     new PointsWork(key.Model, key.Kind, tally.Requests, tally.Prompt, tally.Generated), head);
 
                 Append(entry);
@@ -154,7 +275,7 @@ public sealed class PointsBook : BackgroundService
     {
         lock (gate)
         {
-            return new PointsBalance(account, balances.GetValueOrDefault(account), PendingOf(account));
+            return BalanceLocked(account);
         }
     }
 
@@ -210,9 +331,10 @@ public sealed class PointsBook : BackgroundService
     {
         lock (gate)
         {
-            return balances.Keys.Concat(pending.Keys.Select(k => k.Account)).Distinct(StringComparer.Ordinal)
-                .Where(a => a != AccountId.Issuance)
-                .Select(a => new PointsBalance(a, balances.GetValueOrDefault(a), PendingOf(a)))
+            return balances.Keys.Concat(pending.Keys.Select(k => k.Account)).Concat(spent.Keys).Concat(holds.Values.Select(h => h.Account))
+                .Distinct(StringComparer.Ordinal)
+                .Where(a => a is not AccountId.Issuance and not AccountId.Clearing)
+                .Select(BalanceLocked)
                 .OrderByDescending(b => b.MicroPoints + b.PendingMicroPoints).ThenBy(b => b.Account, StringComparer.Ordinal)
                 .ToArray();
         }
@@ -273,6 +395,11 @@ public sealed class PointsBook : BackgroundService
 
     private void TryWrite()
     {
+        lock (gate)
+        {
+            Lapse();
+        }
+
         try
         {
             Write();
@@ -358,7 +485,39 @@ public sealed class PointsBook : BackgroundService
         return From(marks[(int)((wanted - 1) / Stride)]) ?? ReadFile(path!).FirstOrDefault(e => e.Seq == wanted)?.Hash;
     }
 
-    private long PendingOf(string account) => pending.Where(p => p.Key.Account == account).Sum(p => p.Value.Micro);
+    private long PendingOf(string account) => pending.Where(p => p.Key.Account == account).Sum(p => p.Value.Micro) - spent.GetValueOrDefault(account);
+
+    private long HeldOf(string account) => holds.Values.Where(h => h.Account == account).Sum(h => h.MicroPoints);
+
+    private PointsBalance BalanceLocked(string account) =>
+        new(account, balances.GetValueOrDefault(account), PendingOf(account), HeldOf(account));
+
+    private long AvailableOf(string account) => BalanceLocked(account).AvailableMicroPoints;
+
+    private void AddTally(string account, string model, string kind, long microPoints, long promptTokens, long generatedTokens)
+    {
+        if (!pending.TryGetValue((account, model, kind), out var tally))
+        {
+            pending[(account, model, kind)] = tally = new Tally();
+        }
+
+        tally.Micro += microPoints;
+        tally.Requests++;
+        tally.Prompt += promptTokens;
+        tally.Generated += generatedTokens;
+    }
+
+    /// <summary>A hold whose request was lost on a path that never said so gives its points back; it moved none.</summary>
+    private void Lapse()
+    {
+        var now = time.GetUtcNow();
+
+        foreach (var (id, hold) in holds.Where(h => h.Value.Lapses <= now).ToArray())
+        {
+            holds.Remove(id);
+            logger.LogInformation("A hold of {MicroPoints} micro-points for {Account} lapsed without an answer; it is available again", hold.MicroPoints, hold.Account);
+        }
+    }
 
     private FileStream Open(string book)
     {

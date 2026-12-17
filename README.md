@@ -251,6 +251,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 164 | [Tool workers on Windows answer their first request](#tools-on-a-node-v39) — the reference library reads the protocol from a private copy of the pipe, so a worker loading numpy on Windows no longer waits 300 s for the node's next frame; Whisper falls back to the CPU at load when the card has no CUDA runtime (done) | `v3.125.0` |
 | 175 | [Machines that work for others, and earn points](#machines-that-work-for-others-and-earn-points-v3136) — `Node:Community:Enabled`: a machine answers requests of people who agreed to it (`X-InferHub-Community: accept`), and `Community:Enabled` keeps what it earned in a book anybody can check (done) | `v3.136.0` |
 | 176 | [A door for strangers, and receipts](#a-door-for-strangers-and-receipts-v3137) — `Auth:CommunityEnrollmentSecret`: a secret you can publish, for machines that only answer requests; the coordinator signs a receipt for what each earned, and a node notices when the book was rewritten (done) | `v3.137.0` |
+| 177 | [Points buy compute](#points-buy-compute-v3138) — `Community:Spending:Enabled`: a request carries a token its account's key signed, holds the most it can cost and pays the nodes after; points appear only by an operator's grant (done) | `v3.138.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1628,7 +1629,7 @@ their hashes, and the console has a *Community points* section.
 - A crash loses the points of the last window (`Community:EntrySeconds`, 60); a normal stop writes them.
 - `Community:Enabled` does not start together with `Cluster:Enabled`.
 - A coordinator older than 3.136 does not ask the sender. The node logs a warning when it meets one.
-- **Points are not money.** Nothing can be bought with them yet.
+- **Points are not money.** Since 3.138 they [buy compute on the coordinator that keeps them](#points-buy-compute-v3138), and nothing else.
 
 ### A door for strangers, and receipts (v3.137+)
 
@@ -1680,10 +1681,53 @@ POST /api/admin/community/receipt      { …a receipt somebody shows you… }
 - **Keep `receipt-key.pem` with the book** (`Community:DataDirectory`) and back up both together. With a new key, or an older
   copy of the book, every node tells its owner.
 - A receipt shows that the book changed, not that it was fair: points never written, or lost after the last receipt, leave no trace.
-- An account is claimed, not yet proved with its key. Somebody who knows yours can work in your name, and take its places.
+- An account a node *earns* for is claimed, not proved: somebody who knows yours can work in your name and take its places.
+  *Spending* from it needs its key (3.138).
 - Answers are still not checked. The three limits stop a crowd, not a flood of messages from one machine: put the hub behind
   a proxy with limits if you publish the secret widely.
 - Without a file (`Community:Persistence=none`) there are no receipts.
+
+### Points buy compute (v3.138+)
+
+With `Community:Spending:Enabled`, community work is paid for by the people who ask for it. Points enter the book only when you
+grant them; after that they only change hands.
+
+```jsonc
+"Community": { "Enabled": true, "Spending": { "Enabled": true } }
+```
+
+```http
+POST /api/admin/community/grant        { "account": "ih1…", "points": 50 }
+
+POST /api/control/community/token      { "hours": 24 }          (on the node that holds the account's key)
+→ { "token": "ihp1.…", "account": "ih1…", "coordinator": "3f9a…" }
+
+POST /v1/chat/completions   X-InferHub-Community: accept   X-InferHub-Points: ihp1.…   { "model": "llama3.1:8b", "max_tokens": 200, … }
+
+GET /api/community/balance  X-InferHub-Points: ihp1.…
+→ { "account": "ih1…", "points": 49.86, "pending": 0, "held": 0, "available": 49.86 }
+```
+
+- **A token is signed by the account's key**, so it proves the account. It names one coordinator (the fingerprint
+  `GET /api/community` answers) and expires within `Community:Spending:TokenMaxDays` (30). A bad or expired one is a `401`
+  that says why.
+- **A request holds first and pays after.** Before it goes to a community node it sets aside the most it can cost: its bytes as
+  prompt tokens, plus `max_tokens` / `num_predict` — or `GeneratedTokensHeld` (2048) when it names none. An account with less
+  gets `402` with what it has, and nothing is sent. The answer pays the nodes what it cost, never more than was held; a request
+  that fails holds nothing afterwards.
+- **Without a token, a yes is not enough here**: community nodes are not chosen, and a model only they hold answers `402`
+  naming the header. Requests to your own machines are free, as always.
+- **The book says who spent and who earned, not who used whose machine.** A payer pays an account called `clearing`, and
+  clearing pays the nodes, once a minute.
+- `GET /api/admin/community` shows what is held; the ledger shows `grant`, `spend` and `earn` lines.
+
+**Know before you turn it on:**
+
+- **A token works for whoever holds it** until it expires. Give short ones; there is no way to cancel one.
+- An answer longer than its hold pays the node only the hold. Ask for `max_tokens`.
+- The router picks a node before the hold: a payer without enough points is refused even where your own machine could have
+  answered. Drop the header to keep a request on your machines.
+- Answers are still not checked (next phase). **Points are still not money.**
 
 ### A long answer as a job you can follow (v3.103+)
 

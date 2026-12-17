@@ -15,6 +15,12 @@ public static class AccountId
     /// <summary>Where the points of an earning come from while nobody pays for the work yet.</summary>
     public const string Issuance = "issuance";
 
+    /// <summary>
+    /// Phase 177 D4: where what payers spent goes before the nodes that did the work are paid from it, in the same window — so no
+    /// entry pairs a payer with a node, and it is back at zero at the end of every window.
+    /// </summary>
+    public const string Clearing = "clearing";
+
     private const string Alphabet = "abcdefghijklmnopqrstuvwxyz234567";
     private const int BodyBytes = 20;
     private const int CheckBytes = 4;

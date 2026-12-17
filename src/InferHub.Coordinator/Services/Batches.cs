@@ -172,7 +172,7 @@ public sealed class BatchRegistry
         // The batch's organisation (130) and its submitter's attribution, entered for this line's own flow.
         using var inOrganisation = OrganisationScope.Enter(organisation);
         // Phase 175 D1: what the batch's submitter accepted.
-        using var consent = Community.CommunityConsent.Enter(context.CommunityAccepted);
+        using var consent = Community.CommunityConsent.Enter(context.CommunityAccepted, context.CommunityWord?.Payer, context.CommunityWord?.Unpaid == true);
         using var attributed = EmbeddingAttribution.Enter(context.Client, context.Priority is null ? null : context.PriorityClass);
 
         try

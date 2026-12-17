@@ -533,6 +533,7 @@ app.MapGet("/api/nodes", (INodeRegistry registry) =>
 app.MapStatusEndpoint(version);
 app.MapMetricsEndpoint(version);
 app.MapInferenceEndpoints();
+InferHub.Coordinator.Community.CommunityEndpoints.MapCommunityClient(app); // phase 177
 app.MapJobEndpoints();
 app.MapOpenAiEndpoints();
 app.MapMessagesEndpoints();

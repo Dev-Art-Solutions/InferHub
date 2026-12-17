@@ -129,10 +129,11 @@ public sealed class Dispatcher(
             // or the send failed. It is a failed request on the node's counters too — before phase 89
             // only the registry was told, and the in-flight gauge on /metrics climbed by one for every
             // blocking job the hub ever gave up on (the stream paths always counted it).
-            if (pendingResults.TryRemove(job.JobId, out _))
+            if (pendingResults.TryRemove(job.JobId, out var unanswered))
             {
                 registry.DecrementInFlight(node.ConnectionId, model);
                 metrics.RecordRequestFail(node.NodeId);
+                unanswered.Earning?.Release();
             }
         }
     }
@@ -142,14 +143,27 @@ public sealed class Dispatcher(
         InferenceJob job,
         CancellationToken cancellationToken)
     {
-        var pending = CreatePendingStream(node, job.JobId, pendingStreams, cancellationToken, ModelOf(job));
+        // Phase 177: before the job is pending, so a request that cannot pay leaves nothing behind it.
+        var model = ModelOf(job);
+        var earning = community?.Begin(node, job, model);
+        PendingStream<InferenceChunk> pending;
+
+        try
+        {
+            pending = CreatePendingStream(node, job.JobId, pendingStreams, cancellationToken, model);
+        }
+        catch
+        {
+            earning?.Release();
+            throw;
+        }
 
         // Phase 150: a followed job carries its watch from the flow that submitted it, a failover included,
         // so the node's reports and the node itself reach the job's status without any endpoint passing them.
         var watch = JobWatch.Current;
         pending.Watch = watch;
         watch?.Dispatched(node);
-        pending.Earning = community?.Begin(node, job, pending.Model);
+        pending.Earning = earning;
 
         registry.IncrementInFlight(node.ConnectionId, pending.Model);
         metrics.RecordRequestStart(node.NodeId);
@@ -182,6 +196,7 @@ public sealed class Dispatcher(
                 registry.DecrementInFlight(removed.ConnectionId, removed.Model);
                 removed.CancellationRegistration.Dispose();
                 removed.Channel.Writer.TryComplete();
+                removed.Earning?.Release();
 
                 // Phase 107: a caller who leaves before the first chunk lands here, not in
                 // CancelStream — the wait resumed inline and took the pending entry first.
@@ -302,6 +317,7 @@ public sealed class Dispatcher(
                 registry.DecrementInFlight(removed.ConnectionId, removed.Model);
                 removed.CancellationRegistration.Dispose();
                 removed.Channel.Writer.TryComplete();
+                removed.Earning?.Release();
 
                 // Phase 107: a caller who leaves before the first chunk lands here, not in
                 // CancelStream — the wait resumed inline and took the pending entry first.
@@ -337,6 +353,7 @@ public sealed class Dispatcher(
         else
         {
             metrics.RecordRequestFail(pending.NodeId);
+            pending.Earning?.Release();
         }
 
         logger.LogInformation("Completed job {JobId}; success={Success}", result.JobId, result.Success);
@@ -470,6 +487,7 @@ public sealed class Dispatcher(
             {
                 registry.DecrementInFlight(removed.ConnectionId, removed.Model);
                 metrics.RecordRequestFail(removed.NodeId);
+                removed.Earning?.Release();
 
                 var error = new NodeDisconnectedException(
                     removed.ConnectionId,
@@ -493,6 +511,7 @@ public sealed class Dispatcher(
                 registry.DecrementInFlight(removed.ConnectionId, removed.Model);
                 metrics.RecordRequestFail(removed.NodeId);
                 removed.CancellationRegistration.Dispose();
+                removed.Earning?.Release();
 
                 var preStream = !removed.Started;
                 var error = new NodeDisconnectedException(
@@ -567,6 +586,7 @@ public sealed class Dispatcher(
                 registry.DecrementInFlight(pending.ConnectionId, pending.Model);
                 metrics.RecordRequestFail(pending.NodeId);
                 pending.CancellationRegistration.Dispose();
+                pending.Earning?.Release();
 
                 // The node is told before the waiter wakes, as on the blocking path: once the
                 // caller has its exception it may already be asserting that the node was told.
@@ -603,6 +623,7 @@ public sealed class Dispatcher(
             registry.DecrementInFlight(pending.ConnectionId, pending.Model);
             metrics.RecordRequestFail(pending.NodeId);
             pending.CancellationRegistration.Dispose();
+            pending.Earning?.Release();
             SendCancelJob(connectionId, jobId);
             pending.StreamReady.TrySetException(exception);
             pending.Channel.Writer.TryComplete(exception);

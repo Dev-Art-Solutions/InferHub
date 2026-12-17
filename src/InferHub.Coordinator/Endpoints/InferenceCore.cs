@@ -160,7 +160,8 @@ internal static class InferenceCore
         PriorityGate? Priority = null,
         string PriorityClass = PriorityClasses.Normal,
         bool CommunityAccepted = false,
-        ModelNames? Names = null)
+        ModelNames? Names = null,
+        Community.CommunityConsent.Word? CommunityWord = null)
     {
         public static ClientContext From(HttpContext httpContext)
         {
@@ -175,9 +176,11 @@ internal static class InferenceCore
                 services.GetRequiredService<IRequestQueue>(),
                 gate,
                 gate?.ClassOf(client, httpContext.Request.Headers[PriorityGate.Header].ToString()) ?? PriorityClasses.Normal,
-                // Phase 138 D4: the person sending this prompt accepted that a community group's machines see it.
-                Community.CommunityConsent.SaidBy(httpContext),
-                services.GetService<ModelNames>());
+                // Phase 138 D4: the person sending this prompt accepted that a community group's machines see it — and, since 177,
+                // paid for it where the coordinator charges.
+                Community.CommunityConsent.Of(httpContext).Accepted,
+                services.GetService<ModelNames>(),
+                Community.CommunityConsent.Of(httpContext));
         }
     }
 
@@ -246,6 +249,15 @@ internal static class InferenceCore
         // request that carries the prompt says it accepts that, or it is not sent.
         if (!context.CommunityAccepted && (registry as Services.NodeRegistry)?.IsCommunityGroup?.Invoke(model) == true)
         {
+            // Phase 177: the sender said yes, and this coordinator charges for community work.
+            if (context.CommunityWord?.Unpaid == true)
+            {
+                return DispatchOutcome.Failure(
+                    StatusCodes.Status402PaymentRequired,
+                    $"model '{model}' is a community group, and this coordinator charges points for its work: add the header "
+                    + $"{Community.CommunityConsent.PointsHeader} with a token made with your account's key");
+            }
+
             return DispatchOutcome.Failure(
                 StatusCodes.Status403Forbidden,
                 $"model '{model}' is a community group: it runs on machines of other owners, and they can see this prompt and the "
@@ -372,7 +384,7 @@ internal static class InferenceCore
                     // Phase 175 D1: nobody is down — the sender has not said it may leave the operator's machines.
                     if (!context.CommunityAccepted && (registry as Services.NodeRegistry)?.HeldOnlyByCommunity(model) == true)
                     {
-                        return DispatchOutcome.Failure(StatusCodes.Status403Forbidden, Community.CommunityConsent.Refusal(model));
+                        return DispatchOutcome.Failure(Community.CommunityConsent.RefusalStatus, Community.CommunityConsent.Refusal(model));
                     }
 
                     // Phase 116: "unserviceable" is three different answers — an unhealthy backend
@@ -542,6 +554,11 @@ internal static class InferenceCore
                 }
 
                 return outcome;
+            }
+            catch (Community.PointsShortException ex)
+            {
+                // Phase 177 D2: refused before it was sent — nothing was held, nothing ran.
+                return DispatchOutcome.Failure(StatusCodes.Status402PaymentRequired, ex.Message);
             }
             catch (TimeoutException)
             {

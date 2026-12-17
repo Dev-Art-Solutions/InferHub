@@ -22,6 +22,12 @@ public sealed record PointsEntry(
     string Hash)
 {
     public const string Earn = "earn";
+
+    /// <summary>Phase 177 D3: points the operator put into the book, from <see cref="AccountId.Issuance"/>. The only way they appear.</summary>
+    public const string Grant = "grant";
+
+    /// <summary>Phase 177 D4: what an account paid in a window, to <see cref="AccountId.Clearing"/>; it says how much, not for what.</summary>
+    public const string Spend = "spend";
 }
 
 /// <summary>

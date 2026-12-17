@@ -1,36 +1,56 @@
 using InferHub.Coordinator.Endpoints;
+using InferHub.Shared.Community;
 
 namespace InferHub.Coordinator.Community;
 
 /// <summary>
 /// Phase 175 D1: whether the request being served said it may go to machines of other owners. The registry reads it where every
 /// route finds its nodes, so a route nobody thought of asks too — and a flow with no request behind it has no word, which is no.
+/// Since 177 the word carries who pays: where the coordinator charges for community work, a request without a token is not sent.
 /// </summary>
 public static class CommunityConsent
 {
-    private static readonly AsyncLocal<bool> accepted = new();
+    /// <summary>Phase 177 D1: the header that carries a <see cref="PointsToken"/>.</summary>
+    public const string PointsHeader = "X-InferHub-Points";
 
-    public static bool Accepted => accepted.Value;
+    private static readonly AsyncLocal<Word?> current = new();
+
+    /// <summary>What a request said: may it leave the operator's machines, which account pays, and did it say yes without paying.</summary>
+    public sealed record Word(bool Accepted, string? Payer = null, bool Unpaid = false);
+
+    public static bool Accepted => current.Value?.Accepted == true;
+
+    /// <summary>Phase 177: the account whose token this request carries, proved with its key; null without one.</summary>
+    public static string? Payer => current.Value?.Payer;
 
     /// <summary>For work that outlives the request that asked for it (a text job, a batch line): its word goes with it.</summary>
-    public static IDisposable Enter(bool value)
+    public static IDisposable Enter(bool value, string? payer = null, bool unpaid = false)
     {
-        var previous = accepted.Value;
-        accepted.Value = value;
+        var previous = current.Value;
+        current.Value = new Word(value, payer, unpaid);
         return new Restore(previous);
     }
 
     public static bool SaidBy(HttpContext context) =>
         string.Equals(context.Request.Headers[InferenceCore.CommunityHeader].ToString().Trim(), "accept", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The 403 of a model only community nodes hold, in the words 138 D4 uses for a community group.</summary>
-    public static string Refusal(string model) =>
-        $"model '{model}' is held only by community nodes: machines of other owners, and the one that answers can see this prompt "
-        + $"and the answer. To send it anyway, add the header {InferenceCore.CommunityHeader}: accept";
+    /// <summary>What the middleware decided for this request; without it (a test's context), the header alone.</summary>
+    public static Word Of(HttpContext context) => context.Items[typeof(Word)] as Word ?? new Word(SaidBy(context));
 
-    private sealed class Restore(bool previous) : IDisposable
+    /// <summary>402 when the sender said yes and the coordinator charges for it; 403 when the sender did not say yes.</summary>
+    public static int RefusalStatus => current.Value?.Unpaid == true ? StatusCodes.Status402PaymentRequired : StatusCodes.Status403Forbidden;
+
+    /// <summary>The refusal of a model only community nodes hold, in the words 138 D4 uses for a community group.</summary>
+    public static string Refusal(string model) =>
+        current.Value?.Unpaid == true
+            ? $"model '{model}' is held only by community nodes, and this coordinator charges points for their work: add the header "
+              + $"{PointsHeader} with a token made with your account's key (a node makes one: POST /api/control/community/token)"
+            : $"model '{model}' is held only by community nodes: machines of other owners, and the one that answers can see this prompt "
+              + $"and the answer. To send it anyway, add the header {InferenceCore.CommunityHeader}: accept";
+
+    private sealed class Restore(Word? previous) : IDisposable
     {
-        public void Dispose() => accepted.Value = previous;
+        public void Dispose() => current.Value = previous;
     }
 }
 
@@ -38,7 +58,36 @@ public sealed class CommunityConsentMiddleware(RequestDelegate next)
 {
     public async Task InvokeAsync(HttpContext context)
     {
-        using var consent = CommunityConsent.Enter(CommunityConsent.SaidBy(context));
+        var said = CommunityConsent.SaidBy(context);
+        var book = context.RequestServices?.GetService<PointsBook>();
+        string? payer = null;
+        var header = context.Request.Headers[CommunityConsent.PointsHeader].ToString();
+
+        // A token where nothing is charged costs nothing and is not read. Where something is, a bad one is refused rather than
+        // read as no token: a request that meant to pay must not go elsewhere, or nowhere, without saying why.
+        if (book is { Spending: true } && !string.IsNullOrWhiteSpace(header))
+        {
+            var token = PointsToken.Read(header, out var problem);
+            var refusal = token is null
+                ? problem
+                : token.Problem(book.Fingerprint!, context.RequestServices.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow,
+                    TimeSpan.FromDays(book.SpendingTokenMaxDays));
+
+            if (refusal is not null)
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(new { error = $"{CommunityConsent.PointsHeader} is not accepted: {refusal}" });
+                return;
+            }
+
+            payer = token!.Account;
+        }
+
+        var charged = book is { Spending: true };
+        var word = new CommunityConsent.Word(said && (!charged || payer is not null), payer, Unpaid: said && charged && payer is null);
+        context.Items[typeof(CommunityConsent.Word)] = word;
+
+        using var consent = CommunityConsent.Enter(word.Accepted, word.Payer, word.Unpaid);
         await next(context);
     }
 }

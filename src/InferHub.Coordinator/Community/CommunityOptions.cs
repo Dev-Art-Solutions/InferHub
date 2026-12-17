@@ -26,6 +26,8 @@ public sealed class CommunityOptions
 
     public CommunityDoorOptions Door { get; set; } = new();
 
+    public CommunitySpendingOptions Spending { get; set; } = new();
+
     public bool Persists => string.Equals(Persistence?.Trim(), PersistenceFile, StringComparison.OrdinalIgnoreCase);
 }
 
@@ -47,6 +49,24 @@ public sealed class CommunityDoorOptions
 
     /// <summary>Accounts whose nodes are refused. One that is connected stays until it is deregistered.</summary>
     public List<string> Blocked { get; set; } = [];
+}
+
+/// <summary>
+/// Phase 177: requests pay for the work community nodes do, from the account of the key that signed their token. Off: the work is
+/// paid from <see cref="AccountId.Issuance"/>, as in 175. On: points appear only by a grant, and the rest only change hands.
+/// </summary>
+public sealed class CommunitySpendingOptions
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>D2: generated tokens a request holds points for when it does not say how many it wants (max_tokens, num_predict).</summary>
+    public int GeneratedTokensHeld { get; set; } = 2048;
+
+    /// <summary>A hold nobody settled — a path that lost its job — gives its points back after this; it never moves a point.</summary>
+    public int HoldMinutes { get; set; } = 60;
+
+    /// <summary>D1: the longest a token may live, counted from now. A token is a bearer's: this is how long a copied one is worth anything.</summary>
+    public int TokenMaxDays { get; set; } = 30;
 }
 
 /// <summary>What work is worth, in points. The operator's numbers only: nothing a node says about itself changes a price.</summary>
@@ -110,6 +130,12 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
             failures.Add($"Community:Door:Blocked '{account}' is not a community account (ih1…, 42 characters).");
         }
 
+        // Without a book there is nothing to spend, and a request that meant to pay would go free and look as if it paid.
+        if (options.Spending.Enabled && !options.Enabled)
+        {
+            failures.Add("Community:Spending:Enabled needs Community:Enabled: without the book there are no points to spend.");
+        }
+
         if (!options.Enabled)
         {
             return failures.Count > 0 ? ValidateOptionsResult.Fail(failures) : ValidateOptionsResult.Success;
@@ -138,6 +164,26 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
         foreach (var rate in options.Rates.Models.Where(r => string.IsNullOrWhiteSpace(r.Model) || r.Multiplier is < 0 or > MaxRate))
         {
             failures.Add($"Community:Rates:Models '{rate.Model}' needs a Model and a Multiplier from 0 to {MaxRate:0}.");
+        }
+
+        if (options.Spending.Enabled && !options.Persists)
+        {
+            failures.Add("Community:Spending:Enabled needs Community:Persistence=file: granted points must outlive a restart, and a token names the coordinator by the key kept beside the book.");
+        }
+
+        if (options.Spending.GeneratedTokensHeld is < 1 or > 1_000_000)
+        {
+            failures.Add($"Community:Spending:GeneratedTokensHeld must be from 1 to 1000000 (got {options.Spending.GeneratedTokensHeld}).");
+        }
+
+        if (options.Spending.HoldMinutes is < 1 or > 1440)
+        {
+            failures.Add($"Community:Spending:HoldMinutes must be from 1 to 1440 (got {options.Spending.HoldMinutes}).");
+        }
+
+        if (options.Spending.TokenMaxDays is < 1 or > 365)
+        {
+            failures.Add($"Community:Spending:TokenMaxDays must be from 1 to 365 (got {options.Spending.TokenMaxDays}).");
         }
 
         // Two members would each write a book of their own, and an account would have two balances.

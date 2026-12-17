@@ -36,6 +36,16 @@ public static class CommunityEndpoints
                 enabled = true,
                 persisted = options.Persists,
                 issued = Points(book.Issued),
+                // Phase 177: whether requests pay, what is held for requests on their way, and what a token must name.
+                spending = new
+                {
+                    enabled = book.Spending,
+                    held = Points(book.HeldMicroPoints),
+                    generatedTokensHeld = options.Spending.GeneratedTokensHeld,
+                    holdMinutes = options.Spending.HoldMinutes,
+                    tokenMaxDays = options.Spending.TokenMaxDays,
+                    coordinator = book.Fingerprint
+                },
                 head = new { seq, hash },
                 // What a node's owner compares with the key their receipts name.
                 receiptKey = book.PublicKey is { } key ? PointsReceipt.Fingerprint(key) : null,
@@ -51,6 +61,7 @@ public static class CommunityEndpoints
                     account = b.Account,
                     points = Points(b.MicroPoints),
                     pending = Points(b.PendingMicroPoints),
+                    held = Points(b.HeldMicroPoints),
                     nodes = nodes.Where(n => n.account == b.Account).Select(n => n.name).ToArray()
                 }).ToArray(),
                 nodes
@@ -78,8 +89,83 @@ public static class CommunityEndpoints
                     : Results.Ok(new { agrees = true, problem = (string?)null })
                 : Results.NotFound(new { error = "this coordinator keeps no points in a file, so it signs no receipts" }));
 
+        // Phase 177 D3: the one way points appear. An entry from issuance, written at once and answered with its hash.
+        group.MapPost("/community/grant", (GrantRequest request, IServiceProvider services) =>
+        {
+            if (services.GetService<PointsBook>() is not { Enabled: true } book)
+            {
+                return Results.NotFound(new { error = "this coordinator keeps no points (Community:Enabled=false)" });
+            }
+
+            if (AccountId.Normalize(request.Account) is not { } account)
+            {
+                return Results.BadRequest(new { error = $"'{request.Account}' is not a community account (ih1…, 42 characters)" });
+            }
+
+            // Whole micro-points, and not past what a long can count: a grant that overflowed would be a negative balance somewhere.
+            if (request.Points is not > 0 || request.Points > 1_000_000_000m || decimal.Floor(request.Points.Value * PointsChain.MicroPerPoint) <= 0)
+            {
+                return Results.BadRequest(new { error = "points must be more than 0 and at most 1000000000" });
+            }
+
+            var entry = book.Grant(account, (long)decimal.Floor(request.Points.Value * PointsChain.MicroPerPoint));
+            return Results.Ok(new { entry, balance = Points(book.BalanceOf(account).MicroPoints) });
+        });
+
         return group;
     }
+
+    /// <summary>
+    /// Phase 177: what a client needs to pay — whether this coordinator charges, the fingerprint a token must name — and, with a token,
+    /// what its account has. Behind the client keys, like every other <c>/api</c> route.
+    /// </summary>
+    public static void MapCommunityClient(this IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/community", (IServiceProvider services) =>
+        {
+            var book = services.GetService<PointsBook>();
+            var options = services.GetRequiredService<IOptions<CommunityOptions>>().Value;
+
+            return Results.Ok(new
+            {
+                spending = book is { Spending: true },
+                coordinator = book?.Fingerprint,
+                tokenMaxDays = options.Spending.TokenMaxDays,
+                rates = new
+                {
+                    promptPer1K = options.Rates.PromptPer1K,
+                    generatedPer1K = options.Rates.GeneratedPer1K,
+                    models = options.Rates.Models.Select(m => new { model = m.Model, multiplier = m.Multiplier }).ToArray()
+                }
+            });
+        });
+
+        // The account is the one the middleware proved from the token; a request without one has nothing to ask about.
+        app.MapGet("/api/community/balance", (IServiceProvider services) =>
+        {
+            if (services.GetService<PointsBook>() is not { Spending: true } book)
+            {
+                return Results.NotFound(new { error = "this coordinator does not charge points (Community:Spending:Enabled=false)" });
+            }
+
+            if (CommunityConsent.Payer is not { } account)
+            {
+                return Results.BadRequest(new { error = $"send the token in {CommunityConsent.PointsHeader} to see its account" });
+            }
+
+            var balance = book.BalanceOf(account);
+            return Results.Ok(new
+            {
+                account,
+                points = Points(balance.MicroPoints),
+                pending = Points(balance.PendingMicroPoints),
+                held = Points(balance.HeldMicroPoints),
+                available = Points(balance.AvailableMicroPoints)
+            });
+        });
+    }
+
+    public sealed record GrantRequest(string? Account, decimal? Points);
 
     private static decimal Points(long micro) => micro / (decimal)PointsChain.MicroPerPoint;
 }

@@ -21,6 +21,8 @@ owners nobody here knows answer requests whose senders agreed to it, and earn po
 | `CommunityDoor.cs` | what a guest may be here: places, limits, the rewritten registration; `CommunityDoorFilter.Open`, the methods it may call |
 | `Shared/Community/PointsReceipt.cs` | a signed receipt, `IsSigned`, and `Contradiction` with the next one |
 | `Node/Community/CommunityReceipts.cs` | the last receipt of each coordinator, and the contradictions with both sides |
+| `Shared/Community/PointsToken.cs` | a token an account's key signs for one coordinator, `Read`, `Problem` |
+| `CommunityMeter.cs` (since 177) | the hold before a job is sent, `PointsShortException`, `GeneratedAskedFor` |
 
 ## Decisions recorded here
 
@@ -66,7 +68,7 @@ generated ones by the bytes of the answer that arrived. It stops a number with n
 **The chain proves order, not honesty.** Whoever holds the file can rewrite all of it and every hash with it; since 176 a node that
 holds a receipt notices. Do not write "tamper-proof" anywhere.
 
-**Not done, on purpose:** spending (177); checking answers (178); pictures, speech, tools (no rate is argued for them); hiding the
+**Not done, on purpose:** checking answers (178); pictures, speech, tools (no rate is argued for them); hiding the
 text (179–181). Points are minted by the operator's rates and are worth nothing anywhere.
 
 **Tests:** `CommunityPointsTests` (Shared: accounts, hashes, a changed entry), `CommunityAccountTests` (Node), `CommunityTests`
@@ -114,3 +116,41 @@ every node, which is right: points were lost.
 
 **Tests:** `CommunityDoorTests` (Coordinator), `CommunityReceiptsTests` (Node), `CommunityDoorMeshTests` (real hub and node), and the
 receipt and hash-format tests in `CommunityPointsTests`.
+
+### Phase 177 (points buy compute: an account proved with its key holds first and pays after)
+
+`Community:Spending:Enabled` (off). Off, 175 is unchanged: answers are paid from `issuance`. On, the book is closed: points enter only by a
+grant, and a request sent to community work pays for it.
+
+**D1 — A token, signed once by the account's key, and not a signature per request.** `X-InferHub-Points: ihp1.<key>.<coordinator>.<expires>.<sig>`
+— P-256 over the same length-prefixed fields as the book. The account is derived from the key in it, so nothing is claimed. It names one
+coordinator (its receipt key's fingerprint, `GET /api/community`), so an operator who is shown a token cannot spend it at another hub, and
+it expires within `TokenMaxDays`. A node makes one for its own account (`POST /api/control/community/token`). The middleware reads it only
+where the hub charges; there a bad one is a `401` naming why, and a yes without one is no yes at all — the registry finds no community node,
+and the refusal is a `402` naming the header. Rejected: a signature per request over its body — the OpenAI and Anthropic SDKs add a static
+header and nothing else, so nobody would use it. **What it costs: a token is a bearer's.** Whoever has a copy spends with it until it
+expires; there is no revocation list (it would be state about clients, rule 7's neighbour). Earning is still claimed (176 D3): a node can
+name any account to be paid into, which gives somebody points and takes nobody's.
+
+**D2 — Hold the most a request can cost before it is sent, and pay what it cost after (load-bearing).** `CommunityMeter.Begin`, where the
+dispatcher picks the node: the request's bytes as prompt tokens plus `num_predict` / `max_completion_tokens` / `max_tokens`, or
+`GeneratedTokensHeld`, at the operator's rates times the community workers' share. Less available is `PointsShortException`, a `402` before
+anything is pending. The answer pays through 175 D5's counts and **never more than was held** — an answer longer than its hold pays the
+nodes the hold, scaled over the workers, and that is the node's loss, said here. Every path that ends a job without its answer releases
+(`Dispatcher`: failure, timeout, cancel, a node that left), and a hold none of them reached lapses after `HoldMinutes` without moving a
+point; a late answer to a lapsed hold pays from what is left, up to the hold. Holds are memory: a restart releases them, and nothing was
+spent. Rejected: charging after with no hold — an account at zero could start a hundred streams. **Known limit:** the router chose the
+node before the hold, so a payer short of points is refused even where an operator's own node could have answered free; the sender drops
+the header to keep the request home.
+
+**D3 — Points appear only by a grant.** `POST /api/admin/community/grant {account, points}` writes `grant` from `issuance` at once, and
+answers with the entry. With spending on, earnings come from `clearing`, so `Issued` is the sum of grants and nothing else. Rejected:
+grants as configuration — a number in a file that changes the book on every start.
+
+**D4 — In the book a payer pays `clearing` and clearing pays the nodes, per window.** `spend` entries (payer → clearing, no work: how much,
+not for what) then `earn` (clearing → node, with 175's counts). A book that paired a payer with a node would tell anyone who reads it who
+used whose machine; this tells them who spent and who earned in the same minute — weaker on a quiet hub, which is the cost. Clearing is
+back at zero after every write; a crash between the two lines is the window 175 D4 already loses. Balances still sum to zero.
+
+**Tests:** `CommunitySpendingTests` (Coordinator: the token, the middleware, hold/pay/release, the cap, the lapse, the book's three
+kinds), and in `CommunityMeshTests` a payer spending on a real node's answer and the node's key making a token.

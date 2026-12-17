@@ -59,6 +59,7 @@ internal static partial class LocalControlEndpoints
         group.MapPut("/settings/file", SaveFileAsync);
         group.MapPut("/sharing", SetSharingAsync);
         group.MapPost("/restart", Restart);
+        group.MapPost("/community/token", CommunityToken); // phase 177
 
         // Phase 128: what a sealed node's egress check found, and firewall rules that match it.
         group.MapGet("/egress", (IServiceProvider services) =>
@@ -259,6 +260,47 @@ internal static partial class LocalControlEndpoints
                 : null,
             restart = restarter.Support
         }, Json);
+    }
+
+    public sealed record CommunityTokenRequest(double? Hours, string? Coordinator);
+
+    /// <summary>
+    /// Phase 177 D1: a token for the account this node earns for, signed with its key, for the coordinator this node holds a receipt
+    /// from unless another is named. The token is a bearer's: whoever has it spends with it until it expires.
+    /// </summary>
+    private static IResult CommunityToken(IServiceProvider services, CommunityTokenRequest? request)
+    {
+        if (services.GetService<Community.CommunityAccount>() is not { Enabled: true } account)
+        {
+            return Results.Json(new { error = "this node has no community account (Node:Community:Enabled=false)" }, Json, statusCode: StatusCodes.Status404NotFound);
+        }
+
+        var hours = request?.Hours ?? 24;
+
+        if (hours is <= 0 or > 24 * 365)
+        {
+            return Results.Json(new { error = "hours must be more than 0 and at most a year" }, Json, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var coordinator = string.IsNullOrWhiteSpace(request?.Coordinator)
+            ? account.Receipt is { } held ? InferHub.Shared.Community.PointsReceipt.Fingerprint(held.Receipt.Key) : null
+            : request.Coordinator.Trim();
+
+        if (coordinator is null)
+        {
+            return Results.Json(new
+            {
+                error = "this node holds no receipt from its coordinator yet, so it does not know which coordinator the token is for: "
+                    + "name it (coordinator: the fingerprint GET /api/community answers there)"
+            }, Json, statusCode: StatusCodes.Status409Conflict);
+        }
+
+        var expires = DateTimeOffset.UtcNow.AddHours(hours);
+
+        return account.CreateToken(coordinator, expires) is { } token
+            ? Results.Json(new { token, account = account.Account, coordinator, expires, header = "X-InferHub-Points" }, Json)
+            : Results.Json(new { error = "this machine does not hold the account's key: it was named in Node:Community:Account, so make the token on the machine that holds it" },
+                Json, statusCode: StatusCodes.Status409Conflict);
     }
 
     private static async Task EventsAsync(HttpContext context, NodeActivity activity, long? after, CancellationToken requestAborted)
