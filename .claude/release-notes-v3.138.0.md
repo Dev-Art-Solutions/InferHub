@@ -64,6 +64,10 @@ community door.
   earned exactly what the payer spent, and `issued` was the grant.
 - The coordinator was killed and started again: the same balances, and the next paid request went through.
 
+**The published images.** `ghcr.io/dev-art-solutions/inferhub-coordinator:3.138.0` and `inferhub-node:3.138.0` (revision `ca429e2`),
+run as containers with the book on a named volume, over the same Ollama: the same 16 checks passed, the kill included. The node's
+control API answers only on its own machine, so the container needed `Control:AllowRemote` to be asked for a token from outside.
+
 The test suite passed: Shared 644, Coordinator 1 320 (59 skipped), Mesh 664 (3 skipped), Desktop 36. Node: 846 passed and the two
 `ChatGptBackendTests` that fail only on this machine when the coordinator's `appsettings.json` was edited (they read it from a
 shared test folder); CI runs them clean.
