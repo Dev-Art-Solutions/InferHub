@@ -9,11 +9,15 @@ namespace InferHub.Coordinator.Community;
 
 /// <param name="PendingMicroPoints">Earned less spent in the window not yet written.</param>
 /// <param name="HeldMicroPoints">Phase 177: held for requests on their way; not spent, and not available either.</param>
-public sealed record PointsBalance(string Account, long MicroPoints, long PendingMicroPoints, long HeldMicroPoints = 0)
+/// <param name="UncheckedMicroPoints">Phase 178 D1: earned and waiting for a check; not pending yet, and a failed check takes it.</param>
+public sealed record PointsBalance(string Account, long MicroPoints, long PendingMicroPoints, long HeldMicroPoints = 0, long UncheckedMicroPoints = 0)
 {
     /// <summary>What a request may hold now: the book's balance, less what is spent and not written, less what is held.</summary>
     public long AvailableMicroPoints => MicroPoints + Math.Min(0, PendingMicroPoints) - HeldMicroPoints;
 }
+
+/// <summary>Phase 178 D4: an account that failed a check, until when, and which check — a model and a kind, never a request.</summary>
+public sealed record Bench(DateTimeOffset Until, string Reason);
 
 /// <summary>
 /// Phase 175 D4: the book. Entries are only ever appended — to <c>points.jsonl</c> under <c>Community:DataDirectory</c>, or in
@@ -43,6 +47,8 @@ public sealed class PointsBook : BackgroundService
     private readonly List<long> marks = [];
     private readonly Dictionary<string, long> spent = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, Held> holds = [];
+    private readonly List<Unchecked> waiting = [];
+    private readonly Dictionary<string, Bench> benched = new(StringComparer.Ordinal);
     private readonly string? path;
     private readonly ECDsa? key;
     private FileStream? file;
@@ -50,6 +56,9 @@ public sealed class PointsBook : BackgroundService
     private string head = PointsChain.Genesis;
 
     private sealed record Held(string Account, long MicroPoints, DateTimeOffset Lapses);
+
+    /// <summary>Phase 178 D1: one worker's share of one answer, and who pays for it, waiting for its check.</summary>
+    private sealed record Unchecked(string Account, string? Payer, long MicroPoints, string Model, string Kind, long Prompt, long Generated, DateTimeOffset Matures);
 
     private sealed class Tally
     {
@@ -101,6 +110,21 @@ public sealed class PointsBook : BackgroundService
     /// <summary>What a token must name to be taken here: the fingerprint of the receipt key, which a node already compares.</summary>
     public string? Fingerprint => PublicKey is { } key ? PointsReceipt.Fingerprint(key) : null;
 
+    /// <summary>Phase 178: earnings wait for a check before they reach the window's tally.</summary>
+    public bool Checking => options is { Enabled: true, Checking.Enabled: true };
+
+    /// <summary>Phase 178: all that waits for a check now, over every account.</summary>
+    public long UncheckedMicroPoints
+    {
+        get
+        {
+            lock (gate)
+            {
+                return waiting.Sum(w => w.MicroPoints);
+            }
+        }
+    }
+
     /// <summary>Where an earning comes from: what requests spent while spending is on (D4), the operator's rates otherwise (175).</summary>
     private string EarnedFrom => Spending ? AccountId.Clearing : AccountId.Issuance;
 
@@ -148,7 +172,7 @@ public sealed class PointsBook : BackgroundService
 
         lock (gate)
         {
-            AddTally(account, model, kind, microPoints, promptTokens, generatedTokens);
+            Owe(account, null, model, kind, microPoints, promptTokens, generatedTokens);
         }
     }
 
@@ -208,19 +232,83 @@ public sealed class PointsBook : BackgroundService
                 // Scaled down together when the answer cost more than was held: whole micro-points, rounded towards the payer.
                 var share = total > cap ? (long)((decimal)micro * cap / total) : micro;
 
-                if (share > 0)
+                if (share > 0 && Owe(account, payer, model, kind, share, promptTokens, generatedTokens))
                 {
-                    AddTally(account, model, kind, share, promptTokens, generatedTokens);
                     paid += share;
                 }
             }
 
-            if (paid > 0)
+            return paid;
+        }
+    }
+
+    /// <summary>
+    /// Phase 178 D4: a check this account failed. Everything it earned that still waits is dropped — never written, and its payers
+    /// never charged for it — and it earns nothing more until the bench ends. Answers what was dropped.
+    /// </summary>
+    public long Forfeit(string account, string reason)
+    {
+        lock (gate)
+        {
+            var until = time.GetUtcNow().AddMinutes(options.Checking.BenchMinutes);
+            benched[account] = new Bench(until, reason);
+            var dropped = waiting.Where(w => w.Account == account).Sum(w => w.MicroPoints);
+            waiting.RemoveAll(w => w.Account == account);
+            return dropped;
+        }
+    }
+
+    /// <summary>Phase 178 D4: until when and why this account is sent no community work; null when it is not benched.</summary>
+    public Bench? BenchOf(string? account)
+    {
+        if (account is null)
+        {
+            return null;
+        }
+
+        lock (gate)
+        {
+            return BenchLocked(account);
+        }
+    }
+
+    /// <summary>Phase 178: the benches that have not ended, for an admin.</summary>
+    public IReadOnlyList<(string Account, Bench Bench)> Benches()
+    {
+        lock (gate)
+        {
+            var list = new List<(string Account, Bench Bench)>();
+
+            foreach (var account in benched.Keys.Order(StringComparer.Ordinal).ToArray())
             {
-                spent[payer] = spent.GetValueOrDefault(payer) + paid;
+                if (BenchLocked(account) is { } bench)
+                {
+                    list.Add((account, bench));
+                }
             }
 
-            return paid;
+            return list;
+        }
+    }
+
+    /// <summary>Phase 178 D1: earnings whose wait is over reach the window's tally, and their payers' spend with them.</summary>
+    public void Mature(bool all = false)
+    {
+        lock (gate)
+        {
+            var now = time.GetUtcNow();
+
+            foreach (var due in waiting.Where(w => all || w.Matures <= now).ToArray())
+            {
+                AddTally(due.Account, due.Model, due.Kind, due.MicroPoints, due.Prompt, due.Generated);
+
+                if (due.Payer is { } payer)
+                {
+                    spent[payer] = spent.GetValueOrDefault(payer) + due.MicroPoints;
+                }
+
+                waiting.Remove(due);
+            }
         }
     }
 
@@ -332,6 +420,7 @@ public sealed class PointsBook : BackgroundService
         lock (gate)
         {
             return balances.Keys.Concat(pending.Keys.Select(k => k.Account)).Concat(spent.Keys).Concat(holds.Values.Select(h => h.Account))
+                .Concat(waiting.Select(w => w.Account))
                 .Distinct(StringComparer.Ordinal)
                 .Where(a => a is not AccountId.Issuance and not AccountId.Clearing)
                 .Select(BalanceLocked)
@@ -378,6 +467,9 @@ public sealed class PointsBook : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken);
+
+        // Phase 178 D1: a graceful stop pays what still waits. No check failed it, and a check that was running cannot end now.
+        Mature(all: true);
         TryWrite();
     }
 
@@ -399,6 +491,8 @@ public sealed class PointsBook : BackgroundService
         {
             Lapse();
         }
+
+        Mature();
 
         try
         {
@@ -487,10 +581,56 @@ public sealed class PointsBook : BackgroundService
 
     private long PendingOf(string account) => pending.Where(p => p.Key.Account == account).Sum(p => p.Value.Micro) - spent.GetValueOrDefault(account);
 
-    private long HeldOf(string account) => holds.Values.Where(h => h.Account == account).Sum(h => h.MicroPoints);
+    // Phase 178: what a payer owes for answers still waiting for their check is held, not spent: a failed check gives it back.
+    private long HeldOf(string account) =>
+        holds.Values.Where(h => h.Account == account).Sum(h => h.MicroPoints) + waiting.Where(w => w.Payer == account).Sum(w => w.MicroPoints);
 
     private PointsBalance BalanceLocked(string account) =>
-        new(account, balances.GetValueOrDefault(account), PendingOf(account), HeldOf(account));
+        new(account, balances.GetValueOrDefault(account), PendingOf(account), HeldOf(account), waiting.Where(w => w.Account == account).Sum(w => w.MicroPoints));
+
+    private Bench? BenchLocked(string account)
+    {
+        if (!benched.TryGetValue(account, out var bench))
+        {
+            return null;
+        }
+
+        if (bench.Until > time.GetUtcNow())
+        {
+            return bench;
+        }
+
+        benched.Remove(account);
+        return null;
+    }
+
+    /// <summary>
+    /// An earning: to the window's tally, or with checking on to wait for its check (178 D1). A benched account earns nothing, and its
+    /// payer pays nothing for it. False when nothing was owed.
+    /// </summary>
+    private bool Owe(string account, string? payer, string model, string kind, long microPoints, long promptTokens, long generatedTokens)
+    {
+        if (!Checking)
+        {
+            AddTally(account, model, kind, microPoints, promptTokens, generatedTokens);
+
+            if (payer is not null)
+            {
+                spent[payer] = spent.GetValueOrDefault(payer) + microPoints;
+            }
+
+            return true;
+        }
+
+        if (BenchLocked(account) is not null)
+        {
+            return false;
+        }
+
+        waiting.Add(new Unchecked(account, payer, microPoints, model, kind, promptTokens, generatedTokens,
+            time.GetUtcNow().AddMinutes(options.Checking.UncheckedMinutes)));
+        return true;
+    }
 
     private long AvailableOf(string account) => BalanceLocked(account).AvailableMicroPoints;
 

@@ -23,6 +23,8 @@ owners nobody here knows answer requests whose senders agreed to it, and earn po
 | `Node/Community/CommunityReceipts.cs` | the last receipt of each coordinator, and the contradictions with both sides |
 | `Shared/Community/PointsToken.cs` | a token an account's key signs for one coordinator, `Read`, `Problem` |
 | `CommunityMeter.cs` (since 177) | the hold before a job is sent, `PointsShortException`, `GeneratedAskedFor` |
+| `CommunityChecks.cs` | known-answer questions, second opinions and how answers are compared; `Asking` — a check is paid to nobody |
+| `PointsBook.cs` (since 178) | what waits for its check (`Mature`), `Forfeit`, the bench |
 
 ## Decisions recorded here
 
@@ -154,3 +156,46 @@ back at zero after every write; a crash between the two lines is the window 175 
 
 **Tests:** `CommunitySpendingTests` (Coordinator: the token, the middleware, hold/pay/release, the cap, the lapse, the book's three
 kinds), and in `CommunityMeshTests` a payer spending on a real node's answer and the node's key making a token.
+
+### Phase 178 (work is checked: an earning waits, and a failed check takes it back)
+
+`Community:Checking:Enabled` (off). Off, 177 is unchanged. On, an answer still pays at once in memory, but waits before it is written.
+
+**D1 — An earning waits `UncheckedMinutes` before it reaches the window's tally (load-bearing).** `PointsBook.Owe` puts each worker's share in a
+list with who pays for it; `Mature` (every write) moves what is due into the tally, and the payer's spend with it. Meanwhile the payer's
+part counts as **held** — not spent, not available — and the worker's shows as `unchecked`. So the book has **no new kind**: a forfeited
+earning was never written. A graceful stop matures everything (no check failed it, and one that was running cannot end); a crash loses
+it, with the holds. Rejected: a `forfeit` entry against the node — it would date each failure in a file anyone reads, and it needs
+a balance to take from, which a new account does not have.
+
+**D2 — Known answers come from the operator, are sent like work, and pay nobody.** `KnownAnswers` (model, prompt, words of which one
+must appear, whole words, any case, thinking included). Each community node holding such a model is asked one about every
+`ProbeMinutes`, at a time drawn per node, at temperature 0, through the ordinary `Dispatcher` to the node directly; `CommunityChecks.Asking`
+makes `CommunityMeter.Begin` pay nobody. No answer — busy, gone, a timeout, an error — is no verdict. **The node can learn the
+questions** by watching what it is not paid for, or by seeing them again: the list is only as good as it is private and changed.
+Rejected: questions built into the code (public, so passable); a model of our own judging the answer (a cost per check, and its own
+mistakes would cost volunteers points).
+
+**D3 — A second opinion is asked of the operator's own node, and only where two honest answers agree.** `SecondOpinionShare` of answers
+is chosen in `Begin`, before sending, so `CommunityWork` keeps the answer's text (64 KB at most) only for those. After the answer paid,
+the same request goes, blocking, to a node the registry finds **without the sender's word** — which is only the operator's — in its own
+flow (`ExecutionContext.SuppressFlow`), at most `SecondOpinionsAtOnce` at a time; one more is skipped, not queued. Compared: an
+embedding by cosine per input (`EmbedAgreement`), text by the words both share, Dice over the first 2000 (`TextAgreement`). **Text only
+when the request asked temperature 0**: two honest sampled answers differ, and a false failure costs an honest owner. No operator's
+node with the model, or no answer, is no opinion. Rejected: a second community node as the referee — two strangers that disagree say
+nothing about which is wrong.
+
+**D4 — A failed check costs every account the answer paid everything still waiting, and its turn.** `PointsBook.Forfeit` drops the list's
+entries for the account (its payers' held points come back), and benches it for `BenchMinutes`: `NodeRegistry.Benched`, beside 175 D1's
+check, so it gets no community work, no known-answer question, and an answer it still finishes earns nothing and costs nothing. The
+reason names a model and a kind, never a request; the node is told it with its standing (`BenchedUntil`, `BenchedFor`). For a split
+model every paid worker loses, because the answer cannot be pinned on one. **Earnings older than the wait are not taken back**: a
+cheat that waits out each check keeps what matured.
+
+**What this does not catch:** a node that answers known questions and second-opinion-shaped requests well and the rest badly, when it
+can tell them apart (a sampled request is never compared); a model swapped for a close one that agrees above the threshold; anything
+on a model no operator's node holds, except by known answers.
+
+**Tests:** `CommunityChecksTests` (Coordinator: the wait, the forfeit and the payer's points, the bench in the registry, known answers,
+second opinions, the comparisons, the settings), and in `CommunityMeshTests` a real node that misses a known answer and is told why.
+

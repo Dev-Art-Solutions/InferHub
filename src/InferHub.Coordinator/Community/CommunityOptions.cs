@@ -28,6 +28,8 @@ public sealed class CommunityOptions
 
     public CommunitySpendingOptions Spending { get; set; } = new();
 
+    public CommunityCheckingOptions Checking { get; set; } = new();
+
     public bool Persists => string.Equals(Persistence?.Trim(), PersistenceFile, StringComparison.OrdinalIgnoreCase);
 }
 
@@ -67,6 +69,50 @@ public sealed class CommunitySpendingOptions
 
     /// <summary>D1: the longest a token may live, counted from now. A token is a bearer's: this is how long a copied one is worth anything.</summary>
     public int TokenMaxDays { get; set; } = 30;
+}
+
+/// <summary>
+/// Phase 178: whether the work was done. Off: an answer is paid when it arrives, as in 177. On: what an answer earned waits
+/// <see cref="UncheckedMinutes"/> before it reaches the book; meanwhile a known-answer question or a second opinion that the account's
+/// node fails costs it everything still waiting, and its turn for <see cref="BenchMinutes"/>.
+/// </summary>
+public sealed class CommunityCheckingOptions
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>D1: how long an earning waits for a check before it is written. What a failed check can still take back.</summary>
+    public int UncheckedMinutes { get; set; } = 10;
+
+    /// <summary>D4: how long an account that failed a check is sent no community work.</summary>
+    public int BenchMinutes { get; set; } = 60;
+
+    /// <summary>D3: the share of community answers asked again of one of the operator's own nodes, and compared. 0 asks none.</summary>
+    public double SecondOpinionShare { get; set; } = 0.05;
+
+    /// <summary>D3: the second opinions run at once; one more is not asked, rather than queued on the operator's machines.</summary>
+    public int SecondOpinionsAtOnce { get; set; } = 2;
+
+    /// <summary>D3: the cosine two embeddings of the same text must reach.</summary>
+    public double EmbedAgreement { get; set; } = 0.95;
+
+    /// <summary>D3: the share of words two greedy answers to the same request must have in common.</summary>
+    public double TextAgreement { get; set; } = 0.5;
+
+    /// <summary>D2: about how often each community node is asked one of <see cref="KnownAnswers"/>, in minutes.</summary>
+    public int ProbeMinutes { get; set; } = 30;
+
+    /// <summary>D2: questions whose answer the operator knows. Kept in this file and never published: a node that knew them could pass them.</summary>
+    public List<CommunityKnownAnswer> KnownAnswers { get; set; } = [];
+}
+
+/// <summary>Phase 178 D2: a question for one model, and words of which an honest answer contains at least one.</summary>
+public sealed class CommunityKnownAnswer
+{
+    public string Model { get; set; } = "";
+
+    public string Prompt { get; set; } = "";
+
+    public List<string> Expect { get; set; } = [];
 }
 
 /// <summary>What work is worth, in points. The operator's numbers only: nothing a node says about itself changes a price.</summary>
@@ -130,6 +176,11 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
             failures.Add($"Community:Door:Blocked '{account}' is not a community account (ih1…, 42 characters).");
         }
 
+        if (options.Checking.Enabled && !options.Enabled)
+        {
+            failures.Add("Community:Checking:Enabled needs Community:Enabled: without the book there is nothing to hold back.");
+        }
+
         // Without a book there is nothing to spend, and a request that meant to pay would go free and look as if it paid.
         if (options.Spending.Enabled && !options.Enabled)
         {
@@ -184,6 +235,37 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
         if (options.Spending.TokenMaxDays is < 1 or > 365)
         {
             failures.Add($"Community:Spending:TokenMaxDays must be from 1 to 365 (got {options.Spending.TokenMaxDays}).");
+        }
+
+        if (options.Checking.Enabled)
+        {
+            void Between(string key, double value, double low, double high)
+            {
+                if (double.IsNaN(value) || value < low || value > high)
+                {
+                    failures.Add($"Community:Checking:{key} must be from {low} to {high} (got {value}).");
+                }
+            }
+
+            Between(nameof(CommunityCheckingOptions.UncheckedMinutes), options.Checking.UncheckedMinutes, 1, 1440);
+            Between(nameof(CommunityCheckingOptions.BenchMinutes), options.Checking.BenchMinutes, 1, 10080);
+            Between(nameof(CommunityCheckingOptions.SecondOpinionShare), options.Checking.SecondOpinionShare, 0, 1);
+            Between(nameof(CommunityCheckingOptions.SecondOpinionsAtOnce), options.Checking.SecondOpinionsAtOnce, 1, 64);
+            Between(nameof(CommunityCheckingOptions.EmbedAgreement), options.Checking.EmbedAgreement, 0, 1);
+            Between(nameof(CommunityCheckingOptions.TextAgreement), options.Checking.TextAgreement, 0, 1);
+            Between(nameof(CommunityCheckingOptions.ProbeMinutes), options.Checking.ProbeMinutes, 1, 1440);
+
+            foreach (var known in options.Checking.KnownAnswers.Where(k =>
+                string.IsNullOrWhiteSpace(k.Model) || string.IsNullOrWhiteSpace(k.Prompt) || !k.Expect.Any(e => !string.IsNullOrWhiteSpace(e))))
+            {
+                failures.Add($"Community:Checking:KnownAnswers '{known.Model}' needs a Model, a Prompt and at least one Expect.");
+            }
+
+            // Nothing is checked, and an earning would wait for a check that never comes.
+            if (options.Checking.SecondOpinionShare == 0 && options.Checking.KnownAnswers.Count == 0)
+            {
+                failures.Add("Community:Checking:Enabled checks nothing with SecondOpinionShare 0 and no KnownAnswers: earnings would only wait.");
+            }
         }
 
         // Two members would each write a book of their own, and an account would have two balances.

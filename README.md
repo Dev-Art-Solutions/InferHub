@@ -252,6 +252,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 175 | [Machines that work for others, and earn points](#machines-that-work-for-others-and-earn-points-v3136) — `Node:Community:Enabled`: a machine answers requests of people who agreed to it (`X-InferHub-Community: accept`), and `Community:Enabled` keeps what it earned in a book anybody can check (done) | `v3.136.0` |
 | 176 | [A door for strangers, and receipts](#a-door-for-strangers-and-receipts-v3137) — `Auth:CommunityEnrollmentSecret`: a secret you can publish, for machines that only answer requests; the coordinator signs a receipt for what each earned, and a node notices when the book was rewritten (done) | `v3.137.0` |
 | 177 | [Points buy compute](#points-buy-compute-v3138) — `Community:Spending:Enabled`: a request carries a token its account's key signed, holds the most it can cost and pays the nodes after; points appear only by an operator's grant (done) | `v3.138.0` |
+| 178 | [Work is checked](#work-is-checked-v3139) — `Community:Checking:Enabled`: questions whose answer you know, and a share of answers asked again of your own machine; what a node earned waits for the check, and a failed one takes it back and costs the node its turn (done) | `v3.139.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1683,7 +1684,7 @@ POST /api/admin/community/receipt      { …a receipt somebody shows you… }
 - A receipt shows that the book changed, not that it was fair: points never written, or lost after the last receipt, leave no trace.
 - An account a node *earns* for is claimed, not proved: somebody who knows yours can work in your name and take its places.
   *Spending* from it needs its key (3.138).
-- Answers are still not checked. The three limits stop a crowd, not a flood of messages from one machine: put the hub behind
+- Answers are not checked before 3.139 ([work is checked](#work-is-checked-v3139)). The three limits stop a crowd, not a flood of messages from one machine: put the hub behind
   a proxy with limits if you publish the secret widely.
 - Without a file (`Community:Persistence=none`) there are no receipts.
 
@@ -1727,7 +1728,44 @@ GET /api/community/balance  X-InferHub-Points: ihp1.…
 - An answer longer than its hold pays the node only the hold. Ask for `max_tokens`.
 - The router picks a node before the hold: a payer without enough points is refused even where your own machine could have
   answered. Drop the header to keep a request on your machines.
-- Answers are still not checked (next phase). **Points are still not money.**
+- Answers are checked only with [`Community:Checking`](#work-is-checked-v3139) (3.139). **Points are still not money.**
+
+### Work is checked (v3.139+)
+
+With `Community:Checking:Enabled`, the coordinator checks that community machines did the work they are paid for, and what a
+machine earned waits for that check before it is written.
+
+```jsonc
+"Community": {
+  "Enabled": true,
+  "Checking": {
+    "Enabled": true,
+    "KnownAnswers": [
+      { "Model": "llama3.1:8b", "Prompt": "What is the capital of Australia? One word.", "Expect": [ "Canberra" ] }
+    ]
+  }
+}
+```
+
+- **Known answers.** Each community machine that holds a model in `KnownAnswers` is asked one of its questions about every
+  `ProbeMinutes` (30), at temperature 0. The answer must contain one of the `Expect` words (whole words, any case). These
+  questions are not paid. **Keep the list private and change it now and then**: a machine that knows the questions can pass them.
+- **Second opinions.** A share of community answers (`SecondOpinionShare`, 0.05) is asked again of one of **your own** machines
+  that holds the model, and the two are compared: an embedding by cosine (`EmbedAgreement`, 0.95), text by the words both
+  answers share (`TextAgreement`, 0.5). Text is compared only when the request asked for `temperature: 0`.
+- **Earnings wait.** What an answer earned waits `UncheckedMinutes` (10) before it is written; the payer's points for it are held
+  meanwhile. `GET /api/admin/community` shows what waits, the checks so far and who is benched.
+- **A failed check** takes back everything the machine's account still has waiting — its payers get those points back — and
+  the account gets no community work for `BenchMinutes` (60). The machine's owner sees why in `GET /api/control/status`
+  (`community.benchedUntil`, `community.benchedFor`). A busy, slow or offline machine has not failed anything.
+
+**Know before you turn it on:**
+
+- Points that already waited out their check are not taken back.
+- A machine that can tell checks from real work can pass the checks. Sampled text (temperature above 0) is never compared, and
+  a model only community machines hold is checked by known answers alone.
+- Second opinions use your own machines' time, at most `SecondOpinionsAtOnce` (2) at a time.
+- A normal stop pays what waits; a crash loses it. **Points are still not money.**
 
 ### A long answer as a job you can follow (v3.103+)
 

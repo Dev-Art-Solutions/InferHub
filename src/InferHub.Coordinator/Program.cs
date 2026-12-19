@@ -241,6 +241,8 @@ builder.Services.AddSingleton<IValidateOptions<InferHub.Coordinator.Community.Co
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<InferHub.Coordinator.Community.PointsBook>(sp, sp.GetService<TimeProvider>() ?? TimeProvider.System));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<InferHub.Coordinator.Community.PointsBook>());
 builder.Services.AddSingleton<InferHub.Coordinator.Community.CommunityMeter>();
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<InferHub.Coordinator.Community.CommunityChecks>(sp, sp.GetService<TimeProvider>() ?? TimeProvider.System));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<InferHub.Coordinator.Community.CommunityChecks>());
 
 // Phase 130. Organisations and the grants between them — off by default: every client reaches every node, as before.
 builder.Services.AddOptions<OrganisationOptions>()
@@ -457,6 +459,9 @@ var app = builder.Build();
 if (app.Services.GetRequiredService<INodeRegistry>() is NodeRegistry nodeRegistry)
 {
     var shardStates = app.Services.GetRequiredService<NodeShardRegistry>();
+    // Phase 178 D4: an account benched by a failed check is not a candidate for community work.
+    var communityBook = app.Services.GetRequiredService<InferHub.Coordinator.Community.PointsBook>();
+    nodeRegistry.Benched = account => communityBook.Checking && communityBook.BenchOf(InferHub.Shared.Community.AccountId.Normalize(account)) is not null;
     nodeRegistry.ServesOnItsOwn = (nodeId, model) => shardStates.Of(nodeId)?.Groups?.Any(group =>
         group.State == InferHub.Shared.Fit.ShardGroupState.Running && string.Equals(group.Name, model, StringComparison.OrdinalIgnoreCase)) == true;
 

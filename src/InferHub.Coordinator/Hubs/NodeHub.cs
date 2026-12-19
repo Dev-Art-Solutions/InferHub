@@ -168,7 +168,9 @@ public sealed class NodeHub(
         }
 
         var balance = book.BalanceOf(account);
-        return new InferHub.Shared.Community.CommunityStanding(account, Earning: true, balance.MicroPoints, balance.PendingMicroPoints);
+        var bench = book.BenchOf(account);
+        return new InferHub.Shared.Community.CommunityStanding(account, Earning: true, balance.MicroPoints, balance.PendingMicroPoints,
+            balance.UncheckedMicroPoints, bench?.Until, bench?.Reason);
     }
 
     /// <summary>

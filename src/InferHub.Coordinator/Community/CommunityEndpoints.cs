@@ -46,6 +46,8 @@ public static class CommunityEndpoints
                     tokenMaxDays = options.Spending.TokenMaxDays,
                     coordinator = book.Fingerprint
                 },
+                // Phase 178: whether answers are checked, what waits for a check, the counts, and who lost their turn and why.
+                checking = Checking(book, options, services.GetService<CommunityChecks>()),
                 head = new { seq, hash },
                 // What a node's owner compares with the key their receipts name.
                 receiptKey = book.PublicKey is { } key ? PointsReceipt.Fingerprint(key) : null,
@@ -62,6 +64,8 @@ public static class CommunityEndpoints
                     points = Points(b.MicroPoints),
                     pending = Points(b.PendingMicroPoints),
                     held = Points(b.HeldMicroPoints),
+                    @unchecked = Points(b.UncheckedMicroPoints),
+                    benchedUntil = book.BenchOf(b.Account)?.Until,
                     nodes = nodes.Where(n => n.account == b.Account).Select(n => n.name).ToArray()
                 }).ToArray(),
                 nodes
@@ -160,12 +164,29 @@ public static class CommunityEndpoints
                 points = Points(balance.MicroPoints),
                 pending = Points(balance.PendingMicroPoints),
                 held = Points(balance.HeldMicroPoints),
-                available = Points(balance.AvailableMicroPoints)
+                available = Points(balance.AvailableMicroPoints),
+                // Phase 178: what this account earned that still waits for a check.
+                @unchecked = Points(balance.UncheckedMicroPoints)
             });
         });
     }
 
     public sealed record GrantRequest(string? Account, decimal? Points);
+
+    private static object Checking(PointsBook book, CommunityOptions options, CommunityChecks? checks) => new
+    {
+        enabled = book.Checking,
+        @unchecked = Points(book.UncheckedMicroPoints),
+        uncheckedMinutes = options.Checking.UncheckedMinutes,
+        benchMinutes = options.Checking.BenchMinutes,
+        secondOpinionShare = options.Checking.SecondOpinionShare,
+        probeMinutes = options.Checking.ProbeMinutes,
+        // How many, for which models — never the questions: a node that read them could pass them.
+        knownAnswers = options.Checking.KnownAnswers.GroupBy(k => k.Model.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => new { model = g.Key, count = g.Count() }).ToArray(),
+        counts = checks?.Counts,
+        benched = book.Benches().Select(b => new { account = b.Account, until = b.Bench.Until, reason = b.Bench.Reason }).ToArray()
+    };
 
     private static decimal Points(long micro) => micro / (decimal)PointsChain.MicroPerPoint;
 }

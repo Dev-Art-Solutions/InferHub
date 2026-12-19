@@ -11,7 +11,8 @@ namespace InferHub.Coordinator.Community;
 /// Phase 175: what an answer earned and for whom. The dispatcher opens a <see cref="CommunityWork"/> when a job goes to a node
 /// that can earn, shows it every piece of the answer and closes it with the last — so a job is paid once, for an answer that arrived.
 /// </summary>
-public sealed class CommunityMeter(PointsBook book, INodeRegistry registry, IOptions<CommunityOptions> options, ShardContribution? groups = null)
+public sealed class CommunityMeter(
+    PointsBook book, INodeRegistry registry, IOptions<CommunityOptions> options, ShardContribution? groups = null, CommunityChecks? checks = null)
 {
     /// <summary>The kinds that have a rate. The registry sends a community node nothing else.</summary>
     public static bool Pays(string? capability) =>
@@ -21,7 +22,8 @@ public sealed class CommunityMeter(PointsBook book, INodeRegistry registry, IOpt
 
     public CommunityWork? Begin(RoutableNode node, InferenceJob job, string? model)
     {
-        if (!book.Enabled || string.IsNullOrWhiteSpace(model) || CapabilityKinds.ForJobKind(job.Kind) is not { } capability || !Pays(capability))
+        // Phase 178 D2: a question the checks ask is paid to nobody, and costs nobody anything.
+        if (!book.Enabled || CommunityChecks.Asking || string.IsNullOrWhiteSpace(model) || CapabilityKinds.ForJobKind(job.Kind) is not { } capability || !Pays(capability))
         {
             return null;
         }
@@ -35,9 +37,12 @@ public sealed class CommunityMeter(PointsBook book, INodeRegistry registry, IOpt
 
         var requestBytes = Encoding.UTF8.GetByteCount(job.RequestJson);
 
+        // Phase 178 D3: chosen before it is sent, so the answer is kept as it arrives — only for the few that are asked again.
+        var opinion = checks?.Chooses(job.Kind, job.RequestJson) == true ? new Asked(checks, job.RequestJson, node.ConnectionId) : null;
+
         if (!book.Spending)
         {
-            return new CommunityWork(this, job.Kind, model, requestBytes, earners);
+            return new CommunityWork(this, job.Kind, model, requestBytes, earners, null, opinion);
         }
 
         // Phase 177 D2: the most this can cost, held before it is sent. The registry sends nothing to a community node without a
@@ -55,7 +60,7 @@ public sealed class CommunityMeter(PointsBook book, INodeRegistry registry, IOpt
                 + $"{most / (decimal)PointsChain.MicroPerPoint} for model '{model}' ({generated} generated tokens; ask for fewer with max_tokens or num_predict)");
         }
 
-        return new CommunityWork(this, job.Kind, model, requestBytes, earners, new CommunityHold(hold, most, payer));
+        return new CommunityWork(this, job.Kind, model, requestBytes, earners, new CommunityHold(hold, most, payer), opinion);
     }
 
     /// <summary>What the request itself caps the answer at: Ollama's <c>options.num_predict</c>, or OpenAI's names for it.</summary>
@@ -133,6 +138,9 @@ public sealed class CommunityMeter(PointsBook book, INodeRegistry registry, IOpt
     internal void Release(CommunityHold hold) => book.Release(hold.Id);
 }
 
+/// <summary>Phase 178 D3: an answer that will be asked again, and what it needs for that.</summary>
+public sealed record Asked(CommunityChecks Checks, string RequestJson, string ConnectionId);
+
 /// <summary>Phase 177 D2: points set aside for one request, by the account that pays for it.</summary>
 public sealed record CommunityHold(Guid Id, long MicroPoints, string Payer);
 
@@ -141,8 +149,13 @@ public sealed class PointsShortException(string message) : Exception(message);
 
 /// <summary>One job on its way. A job's pieces arrive one after another on its node's connection, so this needs no lock.</summary>
 public sealed class CommunityWork(
-    CommunityMeter meter, string kind, string model, long requestBytes, IReadOnlyList<(string Account, decimal Share)> earners, CommunityHold? hold = null)
+    CommunityMeter meter, string kind, string model, long requestBytes, IReadOnlyList<(string Account, decimal Share)> earners, CommunityHold? hold = null,
+    Asked? opinion = null)
 {
+    /// <summary>Phase 178: the most of an answer kept for its second opinion. The comparison reads fewer words than this holds.</summary>
+    private const int KeptChars = 64 * 1024;
+
+    private readonly StringBuilder? said = opinion is null ? null : new StringBuilder();
     private long answerBytes;
     private int closed;
 
@@ -175,6 +188,10 @@ public sealed class CommunityWork(
         if (prompt + generated > 0)
         {
             meter.Pay(kind, model, prompt, generated, earners, hold);
+
+            // Phase 178 D3: an embedding is compared whole, text by what it said.
+            opinion?.Checks.Review(new SecondOpinion(kind, model, opinion.RequestJson, kind == "embed" ? responseJson ?? "" : said!.ToString(),
+                opinion.ConnectionId, earners.Select(e => e.Account).Distinct(StringComparer.Ordinal).ToArray()));
         }
         else if (hold is not null)
         {
@@ -203,10 +220,12 @@ public sealed class CommunityWork(
             }
 
             answerBytes += TextBytes(root, "response") + TextBytes(root, "thinking");
+            Keep(root, "response");
 
             if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
             {
                 answerBytes += TextBytes(message, "content") + TextBytes(message, "thinking");
+                Keep(message, "content");
 
                 if (message.TryGetProperty("tool_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
                 {
@@ -219,6 +238,15 @@ public sealed class CommunityWork(
         }
         catch (JsonException)
         {
+        }
+    }
+
+    private void Keep(JsonElement element, string name)
+    {
+        if (said is not null && said.Length < KeptChars && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString()!;
+            said.Append(text.AsSpan(0, Math.Min(text.Length, KeptChars - said.Length)));
         }
     }
 

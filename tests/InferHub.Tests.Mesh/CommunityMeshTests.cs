@@ -104,6 +104,72 @@ public sealed class CommunityMeshTests : IDisposable
         await mesh.WaitForAsync(() => mesh.Community.Standing is { Earning: true, MicroPoints: 5_000 });
     }
 
+    /// <summary>
+    /// Phase 178 across real SignalR: a known-answer question goes to a real node, is paid to nobody, and an answer without what it
+    /// expects benches the node's account — which the node is told on its next heartbeat, with the check it failed.
+    /// </summary>
+    [Fact]
+    public async Task ANodeThatMissesAKnownAnswerLosesWhatWaitsAndItsTurnAndIsToldWhy()
+    {
+        var options = new CommunityOptions
+        {
+            Enabled = true,
+            DataDirectory = directory,
+            Checking = new CommunityCheckingOptions
+            {
+                Enabled = true,
+                SecondOpinionShare = 0,
+                KnownAnswers = [new CommunityKnownAnswer { Model = "llama3", Prompt = "What is the capital of France?", Expect = ["Paris"] }]
+            }
+        };
+        await using var mesh = await ConcurrentJobsMeshTests.JobMesh.StartAsync(
+            services: services =>
+            {
+                services.AddSingleton(TimeProvider.System);
+                services.AddSingleton(Options.Create(options));
+                services.AddSingleton<PointsBook>();
+                services.AddSingleton<CommunityChecks>();
+                services.AddSingleton<CommunityMeter>();
+            },
+            community: true);
+        mesh.Backend.Answer = """{"model":"llama3","message":{"role":"assistant","content":"ok, done"},"done":true,"prompt_eval_count":10,"eval_count":3}""";
+        mesh.Backend.Release();
+        await mesh.WaitForAsync(() => mesh.Registry.DistinctModels().Count > 0);
+
+        var book = mesh.Services.GetRequiredService<PointsBook>();
+        var checks = mesh.Services.GetRequiredService<CommunityChecks>();
+        var account = mesh.Community!.Account!;
+        mesh.Registry.Benched = a => book.BenchOf(AccountId.Normalize(a)) is not null;
+
+        // A real answer first: it earns, and waits for its check.
+        var job = new InferenceJob(Guid.NewGuid(), "chat", """{"model":"llama3","messages":[{"role":"user","content":"hello there"}],"stream":false}""");
+
+        using (CommunityConsent.Enter(true))
+        {
+            Assert.True((await mesh.Dispatcher.DispatchAsync(mesh.Node(), job, CancellationToken.None)).Success);
+        }
+
+        Assert.Equal(5_000, book.BalanceOf(account).UncheckedMicroPoints);
+        await mesh.WaitForAsync(() => mesh.Community.Standing is { UncheckedMicroPoints: 5_000 });
+
+        await checks.ProbeAsync(force: true, CancellationToken.None);
+
+        Assert.Equal((1L, 1L), (checks.Counts.Probes, checks.Counts.ProbesFailed));
+        Assert.Equal(new PointsBalance(account, 0, 0), book.BalanceOf(account) with { HeldMicroPoints = 0 });
+
+        using (CommunityConsent.Enter(true))
+        {
+            Assert.Empty(mesh.Registry.FindNodesWithModel("llama3", CapabilityKinds.Chat));
+        }
+
+        await mesh.WaitForAsync(() => mesh.Community.Standing is { BenchedUntil: not null });
+        Assert.Contains("known-answer question for llama3", mesh.Community.Standing!.BenchedFor);
+
+        book.Mature(all: true);
+        book.Write();
+        Assert.Empty(book.Entries(0, 10));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(directory))

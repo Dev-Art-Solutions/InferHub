@@ -21,6 +21,9 @@ public sealed class NodeRegistry : INodeRegistry
     /// </summary>
     public Func<string, string, bool>? ServesOnItsOwn { get; set; }
 
+    /// <summary>Phase 178 D4: whether a community account failed a check and is sent nothing until its bench ends.</summary>
+    public Func<string?, bool>? Benched { get; set; }
+
     /// <summary>Phase 137 D2: why a configured shard group answers nobody now (the 503's sentence), or null when it is not one.</summary>
     public Func<string, string?>? WhyGroupIsNotServing { get; set; }
 
@@ -409,7 +412,9 @@ public sealed class NodeRegistry : INodeRegistry
                 // has a rate. Asking who HOLDS a model (includeUnserviceable) sends nobody anything, so it still sees them.
                 && (includeUnserviceable
                     || pair.Value.Registration.Community is null
-                    || (Community.CommunityConsent.Accepted && Community.CommunityMeter.Pays(capability)))
+                    || (Community.CommunityConsent.Accepted && Community.CommunityMeter.Pays(capability)
+                        // Phase 178 D4: an account that failed a check has lost its turn.
+                        && Benched?.Invoke(pair.Value.Registration.Community.Account) != true))
                 // Phase 130 D3: last, so a refusal is counted only for a node that could otherwise have served.
                 && (OrganisationScope.Current is not { } organisation
                     || organisation.Allows(pair.Value.Registration.Organisation, model, capability)))

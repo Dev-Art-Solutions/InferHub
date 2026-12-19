@@ -245,6 +245,10 @@ internal static partial class LocalControlEndpoints
                     earning = earning.Standing?.Earning,
                     points = earning.Standing is { } standing ? standing.MicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null,
                     pending = earning.Standing is { } waiting ? waiting.PendingMicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null,
+                    // Phase 178: earned and still waiting for the coordinator's check; and, after a failed one, until when and why no work comes.
+                    @unchecked = earning.Standing is { } checking ? checking.UncheckedMicroPoints / (decimal)InferHub.Shared.Community.PointsChain.MicroPerPoint : (decimal?)null,
+                    benchedUntil = earning.Standing?.BenchedUntil,
+                    benchedFor = earning.Standing?.BenchedFor,
                     // Phase 176: what the coordinator signed for, and where it contradicted itself.
                     receipt = earning.Receipt is { } held
                         ? new
