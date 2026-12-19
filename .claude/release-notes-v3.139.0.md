@@ -57,6 +57,11 @@ an honest guest, and **a cheating guest** — a real 3.139 node over a fake Olla
 - Restarted with one known answer ("capital of France", expects Paris) and `ProbeMinutes: 1`: the honest guest answered it, the
   cheat did not and was benched for it. The question did not appear anywhere in the admin API, and the book had no line for the cheat.
 
+**The published images.** `ghcr.io/dev-art-solutions/inferhub-coordinator:3.139.0` and `inferhub-node:3.139.0` (revision `11ed6dc`),
+run as containers with the book on a named volume, over the same Ollama and the same fake: the same 16 checks passed. Between the
+two halves the coordinator was **stopped gracefully** (`docker stop`) instead of killed, and what had waited was written: the honest
+guest's points were exactly what had waited, and the payer's and the guest's points added up to the grant.
+
 The test suite passed: Shared 644, Coordinator 1 329 (59 skipped), Mesh 665 (3 skipped), Desktop 36. Node: 846 passed and the two
 `ChatGptBackendTests` that fail only on this machine when the coordinator's `appsettings.json` was edited; CI runs them clean.
 
