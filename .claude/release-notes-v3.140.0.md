@@ -45,6 +45,9 @@ Every node reached Ollama through a recording proxy, so what each account was se
 - A guest was killed in the middle of a batch of 24 at 0.5: all 24 were answered, and the most any machine was sent was 8.
 - `combine` was refused while no machine of the operator's was connected, and afterwards ran on that machine and no other.
 
+The same 14 checks passed on the published images (`inferhub-coordinator:3.140.0`, `inferhub-node:3.140.0`), in containers on the same PC.
+There each guest was sent 4 of the 16 requests, and no more than 6 of the 24 when one was killed.
+
 The test suite passed: Shared 644, Coordinator 1 354 (59 skipped), Mesh 666 (3 skipped), Desktop 36. Node: 846 passed and the two
 `ChatGptBackendTests` that fail only on this machine when the coordinator's `appsettings.json` was edited; CI runs them clean.
 
