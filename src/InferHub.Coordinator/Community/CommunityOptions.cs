@@ -30,6 +30,8 @@ public sealed class CommunityOptions
 
     public CommunityCheckingOptions Checking { get; set; } = new();
 
+    public CommunityScatterOptions Scatter { get; set; } = new();
+
     public bool Persists => string.Equals(Persistence?.Trim(), PersistenceFile, StringComparison.OrdinalIgnoreCase);
 }
 
@@ -105,6 +107,28 @@ public sealed class CommunityCheckingOptions
     public List<CommunityKnownAnswer> KnownAnswers { get; set; } = [];
 }
 
+/// <summary>
+/// Phase 179: work split so that no account gets more than a share of it. Nothing here turns it on: the sender asks, per request, and
+/// like their yes (175 D1) it does not depend on <see cref="CommunityOptions.Enabled"/>.
+/// </summary>
+public sealed class CommunityScatterOptions
+{
+    /// <summary>The most of a batch or a document one account is sent, when the sender does not say: 0.01 to 0.5.</summary>
+    public decimal MaxShare { get; set; } = 0.5m;
+
+    /// <summary>About how many characters of a document go in one part, when the sender does not say.</summary>
+    public int PartChars { get; set; } = 4000;
+
+    /// <summary>The longest document taken.</summary>
+    public int MaxDocumentChars { get; set; } = 1_000_000;
+
+    /// <summary>Parts of one document in flight at once.</summary>
+    public int Parallel { get; set; } = 4;
+
+    /// <summary>How long a part of a document waits for a machine that may take it before the document fails.</summary>
+    public int WaitSeconds { get; set; } = 120;
+}
+
 /// <summary>Phase 178 D2: a question for one model, and words of which an honest answer contains at least one.</summary>
 public sealed class CommunityKnownAnswer
 {
@@ -175,6 +199,24 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
         {
             failures.Add($"Community:Door:Blocked '{account}' is not a community account (ih1…, 42 characters).");
         }
+
+        if (!CommunityScatter.IsShare(options.Scatter.MaxShare))
+        {
+            failures.Add($"Community:Scatter:MaxShare must be from {CommunityScatter.LeastShare} to {CommunityScatter.MostShare} (got {options.Scatter.MaxShare}).");
+        }
+
+        void ScatterAtLeast(string key, int value, int least)
+        {
+            if (value < least)
+            {
+                failures.Add($"Community:Scatter:{key} must be at least {least} (got {value}).");
+            }
+        }
+
+        ScatterAtLeast(nameof(CommunityScatterOptions.PartChars), options.Scatter.PartChars, DocumentScatter.LeastPartChars);
+        ScatterAtLeast(nameof(CommunityScatterOptions.MaxDocumentChars), options.Scatter.MaxDocumentChars, 1);
+        ScatterAtLeast(nameof(CommunityScatterOptions.Parallel), options.Scatter.Parallel, 1);
+        ScatterAtLeast(nameof(CommunityScatterOptions.WaitSeconds), options.Scatter.WaitSeconds, 1);
 
         if (options.Checking.Enabled && !options.Enabled)
         {

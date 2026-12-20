@@ -272,7 +272,8 @@ public static class BatchEndpoints
             Text(body["endpoint"]),
             Text(body["completion_window"]),
             metadata,
-            ProviderSteer.From(http.Request));
+            ProviderSteer.From(http.Request),
+            Community.CommunityConsent.ScatterOf(http));
 
         return refusal is not null ? Refused(http, refusal) : Json(BatchObject(batch!));
     }

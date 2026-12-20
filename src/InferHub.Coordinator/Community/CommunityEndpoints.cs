@@ -135,6 +135,8 @@ public static class CommunityEndpoints
                 spending = book is { Spending: true },
                 coordinator = book?.Fingerprint,
                 tokenMaxDays = options.Spending.TokenMaxDays,
+                // Phase 179: what a scattered batch or document gets when its sender names no share.
+                scatter = new { maxShare = options.Scatter.MaxShare, partChars = options.Scatter.PartChars, maxDocumentChars = options.Scatter.MaxDocumentChars },
                 rates = new
                 {
                     promptPer1K = options.Rates.PromptPer1K,
@@ -143,6 +145,8 @@ public static class CommunityEndpoints
                 }
             });
         });
+
+        app.MapPost("/api/community/scatter", DocumentScatter.HandleAsync);
 
         // The account is the one the middleware proved from the token; a request without one has nothing to ask about.
         app.MapGet("/api/community/balance", (IServiceProvider services) =>

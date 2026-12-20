@@ -38,6 +38,7 @@ internal sealed class ClusterRoleMiddleware(RequestDelegate next, IClusterMember
         // Phase 160: text jobs run on the fleet a standby does not have. /v1/jobs was already refused (under /v1); this
         // half accepted a job and then waited out its 503s for ten minutes on a coordinator with no nodes.
         "/api/jobs",
+        "/api/community/scatter",
         "/api/collections",
         "/api/vector",
         "/v1",

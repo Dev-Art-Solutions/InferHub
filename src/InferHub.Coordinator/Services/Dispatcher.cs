@@ -83,6 +83,7 @@ public sealed class Dispatcher(
         var deadline = DispatchDeadlineScope.Current ?? options.Value.DeadlineFor(job);
         var model = ModelOf(job);
         var tcs = new TaskCompletionSource<InferenceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Community.CommunityScatter.Take(registry, node);
         var pending = new PendingResult<InferenceResult>(node.ConnectionId, node.NodeId, tcs, model, community?.Begin(node, job, model));
 
         if (!pendingResults.TryAdd(job.JobId, pending))
@@ -145,6 +146,7 @@ public sealed class Dispatcher(
     {
         // Phase 177: before the job is pending, so a request that cannot pay leaves nothing behind it.
         var model = ModelOf(job);
+        Community.CommunityScatter.Take(registry, node);
         var earning = community?.Begin(node, job, model);
         PendingStream<InferenceChunk> pending;
 

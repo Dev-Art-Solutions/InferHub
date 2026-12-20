@@ -148,6 +148,12 @@ internal static class InferenceCore
             causes.Add($"on community nodes, which need {CommunityHeader}: accept");
         }
 
+        // Phase 179 D1: up, agreed to, and each with its share of this work.
+        if (Community.CommunityScatter.Current is not null && Community.CommunityConsent.Accepted && snapshots.Any(s => s.Community is not null))
+        {
+            causes.Add("already sent their share of this scattered work");
+        }
+
         return ($"every node holding model '{model}' cannot take it now ({string.Join(", ", causes)})", CapabilityRetryAfterSeconds);
     }
 
@@ -559,6 +565,11 @@ internal static class InferenceCore
             {
                 // Phase 177 D2: refused before it was sent — nothing was held, nothing ran.
                 return DispatchOutcome.Failure(StatusCodes.Status402PaymentRequired, ex.Message);
+            }
+            catch (Community.ScatterFullException ex)
+            {
+                // Phase 179 D1: another part took this account's last place between the choice and the sending.
+                return DispatchOutcome.Failure(StatusCodes.Status503ServiceUnavailable, ex.Message, 1);
             }
             catch (TimeoutException)
             {

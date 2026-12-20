@@ -150,14 +150,112 @@ public sealed class BatchRegistry
         string? endpoint,
         string? completionWindow,
         IReadOnlyDictionary<string, string>? metadata,
-        ProviderSteer steer)
+        ProviderSteer steer,
+        decimal? scatter = null)
     {
+        Community.ScatterPlan? plan = null;
+
+        if (scatter is { } share)
+        {
+            (plan, var refusal) = Scatter(context, inputFileId, endpoint, steer, share);
+
+            if (refusal is not null)
+            {
+                return (null, refusal);
+            }
+
+            // 179 D3: a cloud provider that answered the lines would read all of them.
+            steer = new ProviderSteer(null, NodeOnly: true);
+        }
+
         var line = LineContext(context, book.Options);
         var organisation = OrganisationScope.Current;
 
-        return book.Create(context.Client.Id, inputFileId, endpoint, completionWindow, metadata,
-            (lineEndpoint, body, token) => DispatchLineAsync(lineEndpoint, body, line, steer, organisation, token));
+        var created = book.Create(context.Client.Id, inputFileId, endpoint, completionWindow, metadata,
+            async (lineEndpoint, body, index, token) =>
+            {
+                using var part = Community.CommunityScatter.Enter(plan, index);
+                return await DispatchLineAsync(lineEndpoint, body, line, steer, organisation, token);
+            });
+
+        if (plan is not null && created.Batch is { } batch)
+        {
+            batch.Spread = () => Spread(plan.Report());
+        }
+
+        return created;
     }
+
+    /// <summary>
+    /// Phase 179 D2: the plan for a batch whose lines must not all go to one account, or why there is none — before a line is sent. A file
+    /// the book will refuse, or fail with its errors by line, gets no plan and that answer.
+    /// </summary>
+    private (Community.ScatterPlan? Plan, BatchRefusal? Refusal) Scatter(
+        InferenceCore.ClientContext context, string? inputFileId, string? endpoint, ProviderSteer steer, decimal share)
+    {
+        const string Param = Community.CommunityScatter.Header;
+
+        if (steer.ProviderId is not null)
+        {
+            return (null, new BatchRefusal(400, $"a scattered batch goes to no provider: one vendor would read all of it. Send {Param} or {ProviderSteer.HeaderName}, not both", Param));
+        }
+
+        if (context.CommunityWord?.Unpaid == true)
+        {
+            return (null, new BatchRefusal(402, $"this coordinator charges points for community work: add the header {Community.CommunityConsent.PointsHeader} with a token made with your account's key", Param));
+        }
+
+        if (!context.CommunityAccepted)
+        {
+            return (null, new BatchRefusal(400, $"{Param} splits a batch between machines of other owners, and this request does not accept them: add the header {InferenceCore.CommunityHeader}: accept", Param));
+        }
+
+        if (inputFileId is null || endpoint is null || book.FindFile(inputFileId, context.Client.Id) is not { Purpose: BatchVocabulary.PurposeBatch } file)
+        {
+            return (null, null);
+        }
+
+        var (lines, errors) = BatchBook.Parse(file.Bytes, endpoint, book.Options.MaxRequestsPerBatch);
+
+        if (errors.Count > 0)
+        {
+            return (null, null);
+        }
+
+        var plan = new Community.ScatterPlan(lines.Select(l => (long)l.Body!.Length).ToArray(), share);
+
+        if (plan.Limit == 0)
+        {
+            return (null, new BatchRefusal(400, $"a batch of {lines.Count} request(s) cannot be split so that nobody gets more than {share:0.##} of it; it takes at least {decimal.Ceiling(1 / share):0}", Param));
+        }
+
+        var capability = CapabilityKinds.ForJobKind(endpoint switch { BatchVocabulary.Embeddings => "embed", BatchVocabulary.Completions => "generate", _ => "chat" })!;
+
+        foreach (var model in lines.GroupBy(l => EmbedEdge.ModelOf(l.Body!)!, StringComparer.OrdinalIgnoreCase))
+        {
+            var served = context.Names?.Resolve(model.Key, capability, context.Client, nodeOnly: true) ?? model.Key;
+
+            // A model outside the key's list is that line's 404, and must not be told apart from one nobody holds (25 D4).
+            if (ModelAllowlist.Allows(context.Client, served)
+                && Community.CommunityScatter.Shortage(nodes, plan, served, capability, model.Count()) is var (status, message))
+            {
+                return (null, new BatchRefusal(status, message, Param, status == 503 ? "scatter_accounts" : null, status == 503 ? 60 : null));
+            }
+        }
+
+        return (plan, null);
+    }
+
+    private static object Spread(Community.ScatterReport report) => new
+    {
+        requests = report.Parts,
+        max_share = report.MaxShare,
+        max_per_account = report.Limit,
+        accounts = report.Accounts,
+        largest = report.Largest,
+        largest_text_share = report.LargestTextShare,
+        at_home = report.AtHome
+    };
 
     /// <summary>161 D2: a line runs at the batch's class, or the client's if that is lower — a batch only lowers (126 D2). With priority off, as asked.</summary>
     internal static InferenceCore.ClientContext LineContext(InferenceCore.ClientContext context, BatchesOptions settings) =>

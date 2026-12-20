@@ -172,6 +172,10 @@ internal static class EmbedEdge
             // Phase 177 D2: the account cannot hold what this embedding would cost on a community node; nothing ran.
             return new Outcome(Ending.Refused, null, StatusCodes.Status402PaymentRequired, ex.Message);
         }
+        catch (Community.ScatterFullException ex)
+        {
+            return new Outcome(Ending.Unavailable, null, StatusCodes.Status503ServiceUnavailable, ex.Message, 1);
+        }
         catch (EmbeddingUnavailableException ex)
         {
             logger.LogInformation("Embed for model {Model} was not sent: {Why}", model, ex.Message);

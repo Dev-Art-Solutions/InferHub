@@ -219,6 +219,12 @@ public sealed class Batch
     /// <summary>Validation errors, by line: <c>code</c>, <c>message</c>, <c>param</c>, <c>line</c>.</summary>
     public IReadOnlyList<BatchValidationError> Errors { get; private set; } = [];
 
+    /// <summary>
+    /// Phase 179: how the lines were spread, when the host was asked to scatter them — counts, rendered with the batch. In memory
+    /// only: a batch restored after a restart has none.
+    /// </summary>
+    public Func<object>? Spread { get; set; }
+
     private int completed;
     private int failed;
     private int total;

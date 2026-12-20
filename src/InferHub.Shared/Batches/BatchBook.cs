@@ -10,7 +10,8 @@ namespace InferHub.Shared.Batches;
 public readonly record struct BatchLineAnswer(int Status, JsonNode? Body, int? RetryAfterSeconds = null);
 
 /// <summary>Sends one line of a batch to the endpoint the batch runs, on the host's own path.</summary>
-public delegate Task<BatchLineAnswer> BatchLineSender(string endpoint, string body, CancellationToken cancellationToken);
+/// <param name="index">Which of the batch's lines this is, from 0 (phase 179): the same for every attempt at it.</param>
+public delegate Task<BatchLineAnswer> BatchLineSender(string endpoint, string body, int index, CancellationToken cancellationToken);
 
 /// <summary>
 /// Phase 161, moved here by 173 (D1): a host's batches and the files they read and write — the coordinator's and, since 173, a
@@ -726,7 +727,7 @@ public sealed class BatchBook
             using var gate = new SemaphoreSlim(Options.Parallel);
             var running = new List<Task>(batch.Lines.Count);
 
-            foreach (var line in batch.Lines)
+            foreach (var (index, line) in batch.Lines.Index())
             {
                 try
                 {
@@ -737,16 +738,16 @@ public sealed class BatchBook
                     break;
                 }
 
-                running.Add(RunOneAsync(line));
+                running.Add(RunOneAsync(line, index));
             }
 
             await Task.WhenAll(running);
 
-            async Task RunOneAsync(BatchLine line)
+            async Task RunOneAsync(BatchLine line, int index)
             {
                 try
                 {
-                    await RunLineAsync(batch, line, send, token);
+                    await RunLineAsync(batch, line, index, send, token);
                 }
                 finally
                 {
@@ -769,7 +770,7 @@ public sealed class BatchBook
         Finish(batch);
     }
 
-    private async Task RunLineAsync(Batch batch, BatchLine line, BatchLineSender send, CancellationToken token)
+    private async Task RunLineAsync(Batch batch, BatchLine line, int index, BatchLineSender send, CancellationToken token)
     {
         var requestId = NewId("req_");
 
@@ -778,7 +779,7 @@ public sealed class BatchBook
             while (true)
             {
                 token.ThrowIfCancellationRequested();
-                var answer = await send(batch.Endpoint, line.Body!, token);
+                var answer = await send(batch.Endpoint, line.Body!, index, token);
 
                 // 161 D2: the fleet (173 D2: or the node), or this client's own limits, saying "not now" — waited out until the window ends.
                 if (answer.Status is 503 or 429)

@@ -382,6 +382,15 @@ public sealed class NodeRegistry : INodeRegistry
             return Array.Empty<RoutableNode>();
         }
 
+        // Phase 179 D1: the part of a scattered work this flow is sending, if it is one.
+        var scatter = includeUnserviceable ? null : Community.CommunityScatter.Current;
+
+        // Phase 179 D3: every member of a community group works on every token, so one group would be sent the whole.
+        if (scatter is not null && IsCommunityGroup?.Invoke(model) == true)
+        {
+            return Array.Empty<RoutableNode>();
+        }
+
         return nodes
             .Where(pair => !pair.Value.Cordoned
                 // Phase 69 D2. "Who holds this model" and "who can serve it" were the same question
@@ -414,7 +423,10 @@ public sealed class NodeRegistry : INodeRegistry
                     || pair.Value.Registration.Community is null
                     || (Community.CommunityConsent.Accepted && Community.CommunityMeter.Pays(capability)
                         // Phase 178 D4: an account that failed a check has lost its turn.
-                        && Benched?.Invoke(pair.Value.Registration.Community.Account) != true))
+                        && Benched?.Invoke(pair.Value.Registration.Community.Account) != true
+                        // Phase 179 D1: nor does one that was sent its share of the work this part belongs to.
+                        && (scatter is null || scatter.Plan.HasRoom(
+                            Community.CommunityScatter.OwnerOf(pair.Value.Registration.Community, pair.Value.Registration.NodeId)!, scatter.Index))))
                 // Phase 130 D3: last, so a refusal is counted only for a node that could otherwise have served.
                 && (OrganisationScope.Current is not { } organisation
                     || organisation.Allows(pair.Value.Registration.Organisation, model, capability)))

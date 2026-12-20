@@ -43,7 +43,8 @@ public sealed class BatchArchiveTests : IDisposable
         var first = Hub();
         var input = first.Batches.Upload("anonymous", "batch", "in.jsonl", File(Line("a"), Line("b", model: "nobody-has-this"))).File!;
         var (batch, _) = first.Batches.Create(TestUsage.Context(first.Registry), input.Id, "/v1/chat/completions", "24h", null, default);
-        await WaitForAsync(() => batch!.IsTerminal);
+        // The status moves a moment before its record is written; the ended count moves after it.
+        await WaitForAsync(() => first.Batches.Snapshot().Ended.Sum(e => e.Count) == 1);
         var output = first.Batches.FindFile(batch!.OutputFileId!, "anonymous")!.Bytes;
 
         var second = Hub();
@@ -191,7 +192,7 @@ public sealed class BatchArchiveTests : IDisposable
         Assert.Contains("inferhub_batches_ended_total{status=\"completed\"} 0", empty);
 
         var (batch, _) = hub.Create(File(Line("a"), Line("b", model: "nobody-has-this")));
-        await WaitForAsync(() => batch!.IsTerminal);
+        await WaitForAsync(() => batch!.IsTerminal && hub.Batches.Snapshot().Ended.Sum(e => e.Count) == 1);
         var text = PrometheusFormatter.Format(Scrape(hub));
 
         Assert.Contains("inferhub_batches{status=\"completed\"} 1", text);

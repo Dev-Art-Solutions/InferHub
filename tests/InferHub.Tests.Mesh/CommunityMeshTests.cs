@@ -170,6 +170,40 @@ public sealed class CommunityMeshTests : IDisposable
         Assert.Empty(book.Entries(0, 10));
     }
 
+    /// <summary>
+    /// Phase 179 D1 across real SignalR: the dispatcher itself counts a part against the account it is sent to, so a node chosen before
+    /// another part took its last place is not sent this one.
+    /// </summary>
+    [Fact]
+    public async Task ANodeThatHasItsShareIsNotSentAnotherPart()
+    {
+        await using var mesh = await ConcurrentJobsMeshTests.JobMesh.StartAsync(community: true);
+        mesh.Backend.Answer = """{"model":"llama3","message":{"role":"assistant","content":"ok"},"done":true,"prompt_eval_count":10,"eval_count":3}""";
+        mesh.Backend.Release();
+        await mesh.WaitForAsync(() => mesh.Registry.DistinctModels().Count > 0);
+
+        static InferenceJob Job() => new(Guid.NewGuid(), "chat", """{"model":"llama3","messages":[{"role":"user","content":"a part"}],"stream":false}""");
+        var plan = new ScatterPlan([1, 1], 0.5m);
+        var chosen = mesh.Node();
+        using var consent = CommunityConsent.Enter(true);
+
+        using (CommunityScatter.Enter(plan, 0))
+        {
+            Assert.True((await mesh.Dispatcher.DispatchAsync(chosen, Job(), CancellationToken.None)).Success);
+        }
+
+        using (CommunityScatter.Enter(plan, 1))
+        {
+            Assert.Empty(mesh.Registry.FindNodesWithModel("llama3", CapabilityKinds.Chat));
+            await Assert.ThrowsAsync<ScatterFullException>(() => mesh.Dispatcher.DispatchAsync(chosen, Job(), CancellationToken.None));
+            await Assert.ThrowsAsync<ScatterFullException>(() => mesh.Dispatcher.DispatchStreamAsync(chosen, Job(), CancellationToken.None));
+        }
+
+        Assert.Equal((1, 1), (plan.Report().Accounts, plan.Report().Largest));
+        Assert.Single(mesh.Registry.FindNodesWithModel("llama3", CapabilityKinds.Chat));
+        Assert.Equal(0, mesh.Registry.GetLocalInFlight(chosen.ConnectionId));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(directory))

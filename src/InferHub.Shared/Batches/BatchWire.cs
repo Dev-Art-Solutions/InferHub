@@ -62,6 +62,12 @@ public static class BatchWire
             ["metadata"] = batch.Metadata
         };
 
+        // Phase 179: present only on a batch that was scattered, so every other object is OpenAI's to the byte.
+        if (batch.Spread?.Invoke() is { } spread)
+        {
+            fields["inferhub_scatter"] = spread;
+        }
+
         if (withClient)
         {
             fields["client"] = batch.ClientId;

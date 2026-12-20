@@ -24,6 +24,8 @@ owners nobody here knows answer requests whose senders agreed to it, and earn po
 | `Shared/Community/PointsToken.cs` | a token an account's key signs for one coordinator, `Read`, `Problem` |
 | `CommunityMeter.cs` (since 177) | the hold before a job is sent, `PointsShortException`, `GeneratedAskedFor` |
 | `CommunityChecks.cs` | known-answer questions, second opinions and how answers are compared; `Asking` — a check is paid to nobody |
+| `CommunityScatter.cs` | a scattered work's plan (which account was sent which parts), the part being sent as an `AsyncLocal`, the header, `Shortage` |
+| `DocumentParts.cs`, `DocumentScatter.cs` | where a document is cut; `POST /api/community/scatter` |
 | `PointsBook.cs` (since 178) | what waits for its check (`Mature`), `Forfeit`, the bench |
 
 ## Decisions recorded here
@@ -199,3 +201,39 @@ on a model no operator's node holds, except by known answers.
 **Tests:** `CommunityChecksTests` (Coordinator: the wait, the forfeit and the payer's points, the bench in the registry, known answers,
 second opinions, the comparisons, the settings), and in `CommunityMeshTests` a real node that misses a known answer and is told why.
 
+### Phase 179 (scattered: no account gets more than its share of a batch or a document)
+
+`X-InferHub-Scatter: on | 0.01–0.5` on `POST /v1/batches`, and `POST /api/community/scatter` for a document. Asked by the sender, per work;
+`Community:Scatter` holds only defaults and limits, and does not depend on `Community:Enabled` (175 D1's reason).
+
+**D1 — The share is asked where nodes are found and taken where a job is sent (load-bearing).** `CommunityScatter.Current` (an `AsyncLocal`:
+plan and part number) is read by `NodeRegistry.FindNodesWithModel`, beside consent, so every route, wait and failover leaves out an account
+with its share. That is a question, and two parts can hear the same yes: `Dispatcher` claims the part (`ScatterPlan.Take`, under a lock) just
+before the job goes, and a claim that fails is `ScatterFullException` — a `503` "not now", which a batch line and a document part wait out. **A part
+sent counts for good**, answered or not: the machine was sent the text. The same part sent again to the same account counts once. Among nodes
+equally free `Router` takes one whose account has no neighbouring part; a tie-break, never a busier machine. Rejected: assigning all parts up
+front — a machine that leaves breaks the assignment, and one that is slow holds it up.
+
+**D2 — Counted in parts, strictly: `floor(parts × share)`, and refused before anything is sent when it cannot be met.** `Shortage` asks, in the
+sender's own flow, whether enough accounts can answer now (`503`, `scatter_accounts`, with the number needed); too few parts for the share is
+a `400`. Machines that leave later leave lines waiting until the batch's window ends, as any "not now" does. Rejected: counting bytes — lines
+of slightly different length would leave the last one with nobody; **so one very long line is sent whole**, and a document's parts differ by
+up to half (the rig: 5 of 16 paragraphs at a share of 0.25); `largest_text_share` in the report says what the largest share was in text. The header on a route that splits nothing is a `400`: ignored, the request would go whole to one
+machine and look as if it had not. An operator's own node takes any number.
+
+**D3 — No provider and no community group.** Parts go `NodeOnly`: one vendor would read all of it. Every member of a community group works on
+every token, so `FindNodesWithModel` finds none for a part.
+
+**D4 — A document is cut at a paragraph, else a line, a sentence, a word, into near-equal parts that do not overlap**, as many as a multiple of
+the fewest accounts the share allows, and the answers are joined in order with the break that stood there. A machine is not told that it has a
+part, which, or of how many. `combine` sees every answer, so it runs without the sender's word — on an operator's node, with `combineModel` when
+the model is held only by strangers — and is refused before a part is paid for when none can. A part whose machine broke is sent once more; a
+second failure fails the document, with the answers that did come, because they were paid for. Rejected: overlap (joined answers would say it
+twice), combining on a community node.
+
+**What this does not hide:** each machine reads its parts and the instruction in full, and whatever the lines of a batch repeat (a system
+prompt) goes to all. **An account is free**: one person with two accounts can be sent two shares, and nothing here can tell. The same batch
+sent twice is two plans, and may show an account both halves; so may the rest of a batch a restart interrupted. `Second opinions` (178 D3) go to
+the operator's own node, as before. Say "spread", never "private".
+
+**Tests:** `CommunityScatterTests` (Coordinator), and in `CommunityMeshTests` the real dispatcher refusing a node that has its share.

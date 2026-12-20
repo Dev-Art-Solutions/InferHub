@@ -253,6 +253,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 176 | [A door for strangers, and receipts](#a-door-for-strangers-and-receipts-v3137) — `Auth:CommunityEnrollmentSecret`: a secret you can publish, for machines that only answer requests; the coordinator signs a receipt for what each earned, and a node notices when the book was rewritten (done) | `v3.137.0` |
 | 177 | [Points buy compute](#points-buy-compute-v3138) — `Community:Spending:Enabled`: a request carries a token its account's key signed, holds the most it can cost and pays the nodes after; points appear only by an operator's grant (done) | `v3.138.0` |
 | 178 | [Work is checked](#work-is-checked-v3139) — `Community:Checking:Enabled`: questions whose answer you know, and a share of answers asked again of your own machine; what a node earned waits for the check, and a failed one takes it back and costs the node its turn (done) | `v3.139.0` |
+| 179 | [Scattered work](#scattered-work-v3140) — `X-InferHub-Scatter`: a batch, or a long document, is split between machines of different owners so that no account gets more than the share you allow, and the answer is put together on the coordinator (done) | `v3.140.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1766,6 +1767,69 @@ machine earned waits for that check before it is written.
   a model only community machines hold is checked by known answers alone.
 - Second opinions use your own machines' time, at most `SecondOpinionsAtOnce` (2) at a time.
 - A normal stop pays what waits; a crash loses it. **Points are still not money.**
+
+### Scattered work (v3.140+)
+
+A machine that answers a request reads it. If a whole batch goes to the one machine that happens to be free, its owner reads the
+whole batch. Scattering spreads the work instead: **you say how much of it one account may get, and the coordinator keeps to it.**
+
+**A batch.** Add one header when you create it:
+
+```
+POST /v1/batches   X-InferHub-Community: accept   X-InferHub-Scatter: 0.25
+{ "input_file_id": "file-…", "endpoint": "/v1/chat/completions", "completion_window": "24h" }
+```
+
+No community account is sent more than 25% of its requests. `on` in place of a number means `Community:Scatter:MaxShare` (0.5). The
+batch object then says how it went:
+
+```jsonc
+"inferhub_scatter": { "requests": 40, "max_share": 0.25, "max_per_account": 10, "accounts": 5, "largest": 9, "largest_text_share": 0.2312, "at_home": 0 }
+```
+
+**A long document.** The coordinator cuts it, sends the parts and puts the answers together:
+
+```jsonc
+POST /api/community/scatter   X-InferHub-Community: accept
+{
+  "model": "llama3.1:8b",
+  "instruction": "Translate this text into German. Answer with the translation only.",
+  "document": "…",
+  "maxShare": 0.25,          // optional: 0.01 to 0.5
+  "partChars": 3000          // optional: about how long a part is, 200 or more
+}
+→ { "response": "…", "combined": false, "parts": [ … ], "scatter": { "parts": 12, "accounts": 4, "largest": 3, … } }
+```
+
+The document is cut between paragraphs where it can be, into parts of about the same length that do not overlap, and the answers are
+joined in its order. With `"combine": "Merge these notes into one summary."` the answers are put to a model once more. That model
+reads all of them, so it runs **only on your own machines**; `combineModel` names one they hold.
+
+- **The limit is strict.** A request that was sent counts, whether it was answered or not, and all machines of one account count
+  together. Your own machines are not limited.
+- **Refused before anything is sent** when too few accounts are connected: `503`, saying how many it takes. A share of 0.25 needs at
+  least four. Machines that leave later leave requests waiting until others come or the batch's window ends.
+- Among machines equally free, a part goes to one whose account did not get the part before or after it.
+- Scattered work never goes to a cloud provider or to a community *group*: each would see all of it.
+- The header on any other route is a `400`. A single chat is one piece and goes whole to one machine.
+
+**Know what it does not do:**
+
+- **Each machine still reads its own parts and the instruction in full**, and whatever every request of a batch repeats, such as a
+  system prompt, goes to all of them.
+- **Accounts are free.** One person with two accounts can get two shares, and the coordinator cannot tell.
+- **The limit counts requests or parts, not text.** A batch with one very long request sends it whole, and a document's parts are only
+  about equal: in our test, with a share of 0.25, one machine read 5 of 16 paragraphs. `largest_text_share` (`largestTextShare` for a
+  document) shows the largest share by length.
+- The same batch sent twice is spread twice, and one account may then see more of it.
+
+| `Community:Scatter:` | Default | |
+|---|---|---|
+| `MaxShare` | `0.5` | The share when the sender does not give one: 0.01 to 0.5. |
+| `PartChars` | `4000` | About how many characters of a document go in one part. |
+| `MaxDocumentChars` | `1000000` | The longest document taken. |
+| `Parallel` | `4` | Parts of one document in flight at once. |
+| `WaitSeconds` | `120` | How long a part waits for a machine that may still take it. |
 
 ### A long answer as a job you can follow (v3.103+)
 
@@ -6564,6 +6628,7 @@ runs hub-local by default, or on a node replica when one exists.
 | `POST` | `/api/vector/{collection}/retrieve` | Convenience RAG read (text → embed → search → matches). |
 | `GET`  | `/api/vector/{collection}/{id}` | Fetch a single record. |
 | `DELETE` | `/api/vector/{collection}/{id}` | Tombstone a record. |
+| `POST` | `/api/community/scatter` | A long document [split between machines of different owners](#scattered-work-v3140) (v3.140+). |
 | `POST` | `/api/embed` (+ `/api/embeddings`) | Drop-in Ollama-shaped embeddings endpoint (independent of the store). |
 
 **Admin-plane endpoints** (admin scope, `Auth:AdminApiKeys`, audited):

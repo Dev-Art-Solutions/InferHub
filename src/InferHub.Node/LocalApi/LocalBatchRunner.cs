@@ -49,7 +49,7 @@ internal sealed class LocalBatchRunner
 
     public (Batch? Batch, BatchRefusal? Refusal) Create(
         string? inputFileId, string? endpoint, string? completionWindow, IReadOnlyDictionary<string, string>? metadata) =>
-        book.Create(SoloClient, inputFileId, endpoint, completionWindow, metadata, SendAsync);
+        book.Create(SoloClient, inputFileId, endpoint, completionWindow, metadata, (lineEndpoint, body, _, token) => SendAsync(lineEndpoint, body, token));
 
     /// <summary>
     /// One line, as this node's own <c>/v1/chat/completions</c>, <c>/v1/completions</c> or <c>/v1/embeddings</c> would answer it

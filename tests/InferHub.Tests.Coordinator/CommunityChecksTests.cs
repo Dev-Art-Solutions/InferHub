@@ -217,7 +217,8 @@ public sealed class CommunityChecksTests : IDisposable
         Assert.Null(book.BenchOf(account));
 
         await Answer("lorem ipsum dolor sit amet");
-        await WaitFor(() => checks.Counts.Disagreed == 1);
+        // The count moves a moment before the book does; the bench is what the rest of this reads.
+        await WaitFor(() => checks.Counts.Disagreed == 1 && book.BenchOf(account) is not null);
         Assert.Equal(0, book.BalanceOf(account).UncheckedMicroPoints);
         Assert.Contains("second opinion on llama3 (chat)", book.BenchOf(account)!.Reason);
     }

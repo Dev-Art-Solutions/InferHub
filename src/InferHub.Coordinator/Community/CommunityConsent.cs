@@ -37,6 +37,9 @@ public static class CommunityConsent
     /// <summary>What the middleware decided for this request; without it (a test's context), the header alone.</summary>
     public static Word Of(HttpContext context) => context.Items[typeof(Word)] as Word ?? new Word(SaidBy(context));
 
+    /// <summary>Phase 179: the most of this work one account may be sent, as the middleware read it; null when it is not to be split.</summary>
+    public static decimal? ScatterOf(HttpContext context) => context.Items[typeof(ScatterPlan)] as decimal?;
+
     /// <summary>402 when the sender said yes and the coordinator charges for it; 403 when the sender did not say yes.</summary>
     public static int RefusalStatus => current.Value?.Unpaid == true ? StatusCodes.Status402PaymentRequired : StatusCodes.Status403Forbidden;
 
@@ -81,6 +84,28 @@ public sealed class CommunityConsentMiddleware(RequestDelegate next)
             }
 
             payer = token!.Account;
+        }
+
+        // Phase 179 D2: on a route that splits nothing the header is refused, never ignored: the request would go whole to one machine.
+        if (HttpMethods.IsPost(context.Request.Method) && context.Request.Headers.ContainsKey(CommunityScatter.Header))
+        {
+            var standard = context.RequestServices?.GetService<Microsoft.Extensions.Options.IOptions<CommunityOptions>>()?.Value.Scatter.MaxShare
+                ?? new CommunityScatterOptions().MaxShare;
+            var share = CommunityScatter.ShareOf(context.Request, standard, out var wrong);
+
+            if (wrong is null && share is not null && !CommunityScatter.TakesHeader(context.Request.Path))
+            {
+                wrong = $"{CommunityScatter.Header} splits a batch (POST /v1/batches) or a document (POST /api/community/scatter); a single request goes whole to one machine";
+            }
+
+            if (wrong is not null)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await context.Response.WriteAsJsonAsync(new { error = wrong });
+                return;
+            }
+
+            context.Items[typeof(ScatterPlan)] = share;
         }
 
         var charged = book is { Spending: true };

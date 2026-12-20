@@ -54,6 +54,9 @@ public sealed class Router(
             .Select(node => (Node: node, Load: registry.GetLocalInFlight(node.ConnectionId)))
             .ToArray();
 
+        // Phase 179 D1: among the nodes equally free, one whose account was not sent the part before or after this one.
+        loads = ApartTier(loads);
+
         var tieBreaker = unchecked(Interlocked.Increment(ref cursor) - 1);
 
         // The "best" non-sticky pick depends on the strategy. least-busy is the default and is
@@ -92,6 +95,28 @@ public sealed class Router(
         }
 
         return best;
+    }
+
+    /// <summary>
+    /// Phase 179: only a tie-break — a busier node is never chosen for it — and the identity for anything that is not a scattered part.
+    /// </summary>
+    private (RoutableNode Node, int Load)[] ApartTier((RoutableNode Node, int Load)[] loads)
+    {
+        if (Community.CommunityScatter.Current is not { } part || loads.Length < 2)
+        {
+            return loads;
+        }
+
+        var least = loads.Min(l => l.Load);
+        var snapshots = registry.Snapshot(DateTimeOffset.UtcNow).ToDictionary(n => n.ConnectionId, StringComparer.Ordinal);
+        var apart = loads
+            .Where(l => l.Load == least
+                && (!snapshots.TryGetValue(l.Node.ConnectionId, out var node)
+                    || Community.CommunityScatter.OwnerOf(node.Community, node.NodeId) is not { } owner
+                    || !part.Plan.IsBeside(owner, part.Index)))
+            .ToArray();
+
+        return apart.Length > 0 ? apart : loads;
     }
 
     /// <summary>
