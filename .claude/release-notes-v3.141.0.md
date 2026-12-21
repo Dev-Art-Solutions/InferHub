@@ -46,7 +46,8 @@ From source, over a real CPU-only Ollama: a coordinator, two guests holding `qwe
 finder, `gemma:2b`, so every chat left home. Every node reached Ollama through a recording proxy that parsed what its engine was sent.
 17 checks passed:
 
-- Without the header, a guest's engine was sent every one of the eight values (this is what shows the recorder can see them).
+- Without the header, a guest's engine was sent every one of the eight test strings — `Elena`, `Dimitrova`, `Георги`, an email, a
+  phone number, an IBAN, a card number and an amount (this is what shows the recorder can see them).
 - With it, a guest's engine was sent `NAME_1 (EMAIL_1, PHONE_1) owes AMOUNT_1 to NAME_2; her IBAN is IBAN_1 and card CARD_1. Petar Kolev
   from PLACE_1 will call her.` — none of the eight values — and the caller read the model's copy with all of them back, Cyrillic included.
 - The same through `/v1/chat/completions` as a stream of 62 pieces: no value left, none of the placeholders reached the caller, one
@@ -55,11 +56,14 @@ finder, `gemma:2b`, so every chat left home. Every node reached Ollama through a
   were refused. The admin counts carried no value.
 - With the operator's node stopped, a request with `keep` was a `503` and no guest was sent anything.
 
+The same 17 checks passed on the published images (`inferhub-coordinator:3.141.0`, `inferhub-node:3.141.0`, revision `0ad7c21`), in
+containers on the same PC, with the same results: the same placeholders sent, the same values back, 62 streamed pieces.
+
 **The finder missed a name.** `gemma:2b` found `Plovdiv`, but not `Petar Kolev`, who went to the guest as written. A small model on CPU is a
 weak finder; the sender's own list is the part that is certain.
 
-The test suite: Shared 644, Coordinator 1 374 (59 skipped), Mesh 667 (3 skipped), Desktop 36. Node: 846 passed and the two
-`ChatGptBackendTests` that fail only on this machine when the coordinator's `appsettings.json` was edited; CI runs them clean.
+The test suite here: Shared 644, Coordinator 1 374 (59 skipped), Mesh 667 (3 skipped), Desktop 36. Node: 846 passed and the two
+`ChatGptBackendTests` that fail only on this machine when the coordinator's `appsettings.json` was edited; CI ran the whole suite green.
 
 ## Not established
 
