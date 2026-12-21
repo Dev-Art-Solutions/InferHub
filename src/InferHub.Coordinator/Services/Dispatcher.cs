@@ -83,8 +83,10 @@ public sealed class Dispatcher(
         var deadline = DispatchDeadlineScope.Current ?? options.Value.DeadlineFor(job);
         var model = ModelOf(job);
         var tcs = new TaskCompletionSource<InferenceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Phase 180 D1: before the share, the hold and the check, so each sees what the machine is sent.
+        var names = Community.CommunityNames.Prepare(registry, node, ref job);
         Community.CommunityScatter.Take(registry, node);
-        var pending = new PendingResult<InferenceResult>(node.ConnectionId, node.NodeId, tcs, model, community?.Begin(node, job, model));
+        var pending = new PendingResult<InferenceResult>(node.ConnectionId, node.NodeId, tcs, model, community?.Begin(node, job, model), names);
 
         if (!pendingResults.TryAdd(job.JobId, pending))
         {
@@ -146,6 +148,7 @@ public sealed class Dispatcher(
     {
         // Phase 177: before the job is pending, so a request that cannot pay leaves nothing behind it.
         var model = ModelOf(job);
+        var names = Community.CommunityNames.Prepare(registry, node, ref job);
         Community.CommunityScatter.Take(registry, node);
         var earning = community?.Begin(node, job, model);
         PendingStream<InferenceChunk> pending;
@@ -166,6 +169,7 @@ public sealed class Dispatcher(
         pending.Watch = watch;
         watch?.Dispatched(node);
         pending.Earning = earning;
+        pending.Names = names is null ? null : new Community.NameStream(names);
 
         registry.IncrementInFlight(node.ConnectionId, pending.Model);
         metrics.RecordRequestStart(node.NodeId);
@@ -359,6 +363,13 @@ public sealed class Dispatcher(
         }
 
         logger.LogInformation("Completed job {JobId}; success={Success}", result.JobId, result.Success);
+
+        // Phase 180 D4: counted and checked as the machine answered; the caller gets the values back.
+        if (pending.Names is { } map && result is { Success: true, ResponseJson: { } answer })
+        {
+            result = result with { ResponseJson = Community.NameText.Response(answer, (_, text) => map.Restore(text)) };
+        }
+
         return pending.Completion.TrySetResult(result);
     }
 
@@ -396,7 +407,7 @@ public sealed class Dispatcher(
             return false;
         }
 
-        var written = pending.Channel.Writer.TryWrite(chunk);
+        var written = pending.Names is { } names ? WriteRestored(pending, names, chunk) : pending.Channel.Writer.TryWrite(chunk);
 
         // Mark the stream as "started" only after we've successfully buffered a chunk.
         // Pre-stream failover hinges on this — once it flips, FailForConnection no longer
@@ -420,6 +431,27 @@ public sealed class Dispatcher(
         }
 
         return written;
+    }
+
+    /// <summary>
+    /// Phase 180 D4: the piece with its values back. What may still be the start of a placeholder waits for the next piece; the last piece is
+    /// preceded by one that carries what waited. Earnings and counts below still read the node's own piece.
+    /// </summary>
+    private static bool WriteRestored(PendingStream<InferenceChunk> pending, Community.NameStream names, InferenceChunk chunk)
+    {
+        if (!chunk.Done)
+        {
+            return pending.Channel.Writer.TryWrite(chunk with { ResponseJson = names.Piece(chunk.ResponseJson) });
+        }
+
+        var (tail, done) = names.Finish(chunk.ResponseJson);
+
+        if (tail is not null)
+        {
+            pending.Channel.Writer.TryWrite(chunk with { ResponseJson = tail, Done = false });
+        }
+
+        return pending.Channel.Writer.TryWrite(chunk with { ResponseJson = done });
     }
 
     /// <summary>
@@ -686,7 +718,8 @@ public sealed class Dispatcher(
         string NodeId,
         TaskCompletionSource<T> Completion,
         string? Model = null,
-        Community.CommunityWork? Earning = null);
+        Community.CommunityWork? Earning = null,
+        Community.NameMap? Names = null);
 
     private sealed class PendingStream<T>(string connectionId, string nodeId, Channel<T> channel, string? model = null)
     {
@@ -706,6 +739,9 @@ public sealed class Dispatcher(
 
         /// <summary>Phase 175: set when a community node answers this, for an account.</summary>
         public Community.CommunityWork? Earning { get; set; }
+
+        /// <summary>Phase 180: set when this job left for a community node with its names replaced.</summary>
+        public Community.NameStream? Names { get; set; }
 
         public TaskCompletionSource<bool> StreamReady { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -52,6 +52,30 @@ public sealed class CommunityMeshTests : IDisposable
     }
 
     /// <summary>
+    /// Phase 180 across real SignalR: a community node's engine receives placeholders for the sender's words and an address, never the
+    /// values, and the answer that comes back over the wire has them again.
+    /// </summary>
+    [Fact]
+    public async Task ACommunityNodesEngineIsSentPlaceholdersAndTheAnswerComesBackWithTheValues()
+    {
+        await using var mesh = await ConcurrentJobsMeshTests.JobMesh.StartAsync(community: true);
+        mesh.Backend.Answer = """{"model":"llama3","message":{"role":"assistant","content":"Dear NAME_1, we wrote to EMAIL_1."},"done":true}""";
+        mesh.Backend.Release();
+        await mesh.WaitForAsync(() => mesh.Registry.DistinctModels().Count > 0);
+
+        using var consent = CommunityConsent.Enter(true);
+        using var names = CommunityNames.Enter(new NamesAsk(["Elena Dimitrova"], null));
+        var job = new InferenceJob(Guid.NewGuid(), "chat", """{"model":"llama3","messages":[{"role":"user","content":"Write to Elena Dimitrova at elena@example.org"}],"stream":false}""");
+        var result = await mesh.Dispatcher.DispatchAsync(mesh.Node(), job, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Contains("Write to NAME_1 at EMAIL_1", mesh.Backend.LastRequest);
+        Assert.DoesNotContain("Elena", mesh.Backend.LastRequest);
+        Assert.DoesNotContain("example.org", mesh.Backend.LastRequest);
+        Assert.Contains("Dear Elena Dimitrova, we wrote to elena@example.org.", result.ResponseJson);
+    }
+
+    /// <summary>
     /// Phase 177 across real SignalR: a payer granted points spends them on a node's answer, with a token checked by the same code
     /// the middleware runs; the node's own key makes a token for its own account, and a hub that charges sends nothing unpaid.
     /// </summary>

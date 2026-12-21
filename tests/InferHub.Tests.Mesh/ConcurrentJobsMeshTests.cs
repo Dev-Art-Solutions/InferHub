@@ -419,8 +419,12 @@ public class ConcurrentJobsMeshTests
         public Task<IReadOnlyList<ModelInfo>?> ListModelsAsync(CancellationToken cancellationToken)
             => Task.FromResult<IReadOnlyList<ModelInfo>?>([new ModelInfo("llama3", "sha256:a", 1), new ModelInfo("qwen2.5", "sha256:b", 1)]);
 
+        /// <summary>Phase 180: what the node was sent last, as its engine received it.</summary>
+        public string? LastRequest { get; private set; }
+
         public async Task<string> ChatAsync(string requestJson, CancellationToken cancellationToken)
         {
+            LastRequest = requestJson;
             Interlocked.Increment(ref started);
             var now = Interlocked.Increment(ref running);
             InterlockedMax(ref mostAtOnce, now);

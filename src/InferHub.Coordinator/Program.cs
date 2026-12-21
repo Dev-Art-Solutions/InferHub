@@ -241,6 +241,7 @@ builder.Services.AddSingleton<IValidateOptions<InferHub.Coordinator.Community.Co
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<InferHub.Coordinator.Community.PointsBook>(sp, sp.GetService<TimeProvider>() ?? TimeProvider.System));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<InferHub.Coordinator.Community.PointsBook>());
 builder.Services.AddSingleton<InferHub.Coordinator.Community.CommunityMeter>();
+builder.Services.AddSingleton<InferHub.Coordinator.Community.NameKeeper>(); // phase 180
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<InferHub.Coordinator.Community.CommunityChecks>(sp, sp.GetService<TimeProvider>() ?? TimeProvider.System));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<InferHub.Coordinator.Community.CommunityChecks>());
 

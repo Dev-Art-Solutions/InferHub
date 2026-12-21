@@ -155,6 +155,12 @@ public sealed class BatchRegistry
     {
         Community.ScatterPlan? plan = null;
 
+        // Phase 180: refused for the whole batch before a line runs, rather than line by line.
+        if (context.CommunityWord?.Names is not null && endpoint == BatchVocabulary.Embeddings)
+        {
+            return (null, new BatchRefusal(400, $"{Community.CommunityNames.Header} keeps names from chat completions; an embedding of placeholders is not the embedding asked for", Community.CommunityNames.Header));
+        }
+
         if (scatter is { } share)
         {
             (plan, var refusal) = Scatter(context, inputFileId, endpoint, steer, share);
@@ -271,6 +277,8 @@ public sealed class BatchRegistry
         using var inOrganisation = OrganisationScope.Enter(organisation);
         // Phase 175 D1: what the batch's submitter accepted.
         using var consent = Community.CommunityConsent.Enter(context.CommunityAccepted, context.CommunityWord?.Payer, context.CommunityWord?.Unpaid == true);
+        // Phase 180: and what they asked to keep at home.
+        using var names = Community.CommunityNames.Enter(context.CommunityWord?.Names);
         using var attributed = EmbeddingAttribution.Enter(context.Client, context.Priority is null ? null : context.PriorityClass);
 
         try

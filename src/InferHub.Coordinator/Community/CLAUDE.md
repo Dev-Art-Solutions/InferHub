@@ -27,6 +27,7 @@ owners nobody here knows answer requests whose senders agreed to it, and earn po
 | `CommunityScatter.cs` | a scattered work's plan (which account was sent which parts), the part being sent as an `AsyncLocal`, the header, `Shortage` |
 | `DocumentParts.cs`, `DocumentScatter.cs` | where a document is cut; `POST /api/community/scatter` |
 | `PointsBook.cs` (since 178) | what waits for its check (`Mature`), `Forfeit`, the bench |
+| `NameMap.cs`, `NameText.cs`, `CommunityNames.cs` | placeholders: what is found, where the text is in a body, a stream restored, the ask, the finder (180) |
 
 ## Decisions recorded here
 
@@ -237,3 +238,47 @@ sent twice is two plans, and may show an account both halves; so may the rest of
 the operator's own node, as before. Say "spread", never "private".
 
 **Tests:** `CommunityScatterTests` (Coordinator), and in `CommunityMeshTests` the real dispatcher refusing a node that has its share.
+
+### Phase 180 (names stay home: placeholders before a request leaves, the values back in the answer)
+
+`X-InferHub-Names: keep` and/or `X-InferHub-Names-Words` (comma-separated, percent-encoded where not ASCII; alone it means keep). Asked by the
+sender, per request; `Community:Names` holds only what is looked for, and does not depend on `Community:Enabled` (175 D1's reason). Files:
+`NameMap.cs` (what is found, the map, `Undecided`), `NameText.cs` (where the text is in an Ollama body; `NameStream`), `CommunityNames.cs`
+(the ask as an `AsyncLocal`, `Prepare`, `NameKeeper` — the finder and the counts).
+
+**D1 — Replaced where the job leaves for a community node, and nowhere else (load-bearing).** `CommunityNames.Prepare` in `Dispatcher` (both
+paths), before 179's `Take`, 177's `Begin` and so 178's second opinion — each sees what the machine was sent, and a referee compares like with
+like. An operator's own node, a provider and work with no ask get the text as it is. One map per job, so a value is one placeholder across
+all its messages; a failover sends the original job again and makes a new map. `Complete` and `WriteChunk` give the caller the values;
+earnings, throughput and checks still read the node's own answer. The ask travels in `CommunityConsent.Word.Names` with text jobs and
+batch lines (175 D1's carrying). Rejected: replacing at the edge — the operator's own node would answer about placeholders for nothing,
+and a request served at home would read worse than the same request without the header.
+
+**D2 — Patterns that check themselves, and the sender's words.** Email, link (trailing punctuation left), IBAN (mod 97), card (Luhn),
+phone (starts with `+`, `0` or `(`; 7–15 digits), IPv4 (each ≤ 255), an amount beside a currency, a number of five digits or more. Dates,
+years and counts stay. The sender's words and the finder's names together, whole words in any case, **longest first** — so "Георги Иванов"
+is one name whoever named it — and numbered in that order. A placeholder the text already had is never issued (it would come back as a
+name); one this map did not make, or one the model rewrote, comes back as written. `Find` is added to by configuration, never replaced, so
+empty means all and `none` means none. Rejected: every capitalised word — sentence starts go, lower-case names stay.
+
+**D3 — A name no pattern sees is found at home, or the request is not sent.** `FinderModel`: one call per request, in `InferenceCore` before
+routing, only when the sender said yes, the kind is chat or generate and a community node holds the model; to a node the registry finds
+**without the sender's word** (only the operator's), in a flow with no ask, part or yes, at temperature 0 with a JSON schema. What it names
+counts only where it stands in the text, so an invented name replaces nothing. No such node, no answer, not a list: `NamesNotKeptException`,
+`503`; past `FinderMaxChars`, `413`. **The found list is entered in the caller, not in the method that awaited it**: an `AsyncLocal` set
+inside an awaited method does not come back out. Rejected: failing open — the sender asked for the opposite; a finder on a community node.
+
+**D4 — A stream comes back in the node's order.** Only the last run of `[A-Za-z0-9_]` in a piece, up to 16 characters, waits for the next
+(a placeholder starts after a character that is none of those). At the end, what waited and the last piece's own text go out together in
+one more piece, `done: false`, and the last piece keeps its counts with its text emptied. A tool call arrives whole and is restored whole.
+
+**D5 — The values live as long as the job.** Never logged, written or counted by value: `GET /api/admin/community` → `names.counts`
+(requests, values, finder asked and failed). `POST /api/community/names {text}` shows the sender what a stranger would be sent and keeps
+nothing. On an embedding route the header is a `400` (a vector of placeholders is not the vector asked for), on a batch of embeddings too,
+and `Prepare` refuses any other kind behind it.
+
+**What this does not hide:** the topic; any name nothing recognised; a picture; `/api/generate`'s `context` token array; numbers a task
+needs (the sender leaves out `amount` and `number` through the operator, or does not ask). Say "replaced", never "anonymous".
+
+**Tests:** `CommunityNamesTests` (Coordinator: the map, the body, the stream, the dispatcher both ways, the middleware, the finder), and in
+`CommunityMeshTests` a real node's engine that receives placeholders and an answer that comes back with the values.

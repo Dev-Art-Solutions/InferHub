@@ -304,6 +304,20 @@ internal static class InferenceCore
 
         try
         {
+            // Phase 180 D3: the finder reads this request at home, once, before a machine of another owner can be chosen for it.
+            IReadOnlyList<Community.FoundName>? found;
+
+            try
+            {
+                found = await FindNamesAsync(kind, rawJson, model, capability, registry, dispatcher, cancellationToken);
+            }
+            catch (Community.NamesNotKeptException ex)
+            {
+                return DispatchOutcome.Failure(ex.Status, ex.Message, ex.Status == StatusCodes.Status503ServiceUnavailable ? CapabilityRetryAfterSeconds : null);
+            }
+
+            // Entered here, not in the method that found them: an AsyncLocal set inside an awaited method does not come back out of it.
+            using var foundScope = found is null ? null : Community.CommunityNames.Enter(Community.CommunityNames.Current! with { Found = found });
             var node = router.Route(model, conversationKey, capability: capability);
 
             // Where a provider gets a say (phase 65). Off by default, and when off this is a single
@@ -566,6 +580,11 @@ internal static class InferenceCore
                 // Phase 177 D2: refused before it was sent — nothing was held, nothing ran.
                 return DispatchOutcome.Failure(StatusCodes.Status402PaymentRequired, ex.Message);
             }
+            catch (Community.NamesNotKeptException ex)
+            {
+                // Phase 180: refused before the text left; nothing was sent with its names in it.
+                return DispatchOutcome.Failure(ex.Status, ex.Message, ex.Status == StatusCodes.Status503ServiceUnavailable ? CapabilityRetryAfterSeconds : null);
+            }
             catch (Community.ScatterFullException ex)
             {
                 // Phase 179 D1: another part took this account's last place between the choice and the sending.
@@ -593,6 +612,30 @@ internal static class InferenceCore
                 lease?.Dispose();
             }
         }
+    }
+
+    /// <summary>
+    /// Phase 180 D3: where a request asked to keep its names, said yes to community work and a community node holds the model, the operator's
+    /// finder lists the names in it first, and the ask that the dispatcher reads carries them. Null where there is nothing to find.
+    /// </summary>
+    private static async Task<IReadOnlyList<Community.FoundName>?> FindNamesAsync(
+        string kind, string rawJson, string model, string? capability, Services.INodeRegistry registry, IDispatcher dispatcher, CancellationToken cancellationToken)
+    {
+        if (Community.CommunityNames.Current is not { Keeper.FinderModel: not null, Found: null } ask
+            || !Community.CommunityConsent.Accepted
+            || kind is not ("chat" or "generate"))
+        {
+            return null;
+        }
+
+        var community = registry.Snapshot(DateTimeOffset.UtcNow).Where(s => s.Community is not null).Select(s => s.ConnectionId).ToHashSet(StringComparer.Ordinal);
+
+        if (community.Count == 0 || !registry.FindNodesWithModel(model, capability).Any(n => community.Contains(n.ConnectionId)))
+        {
+            return null;
+        }
+
+        return await ask.Keeper.FindAsync(Community.NameText.Of(kind, rawJson), registry, dispatcher, cancellationToken);
     }
 
     /// <summary>Phase 145: the shard group's wait, or null — not a group, or one that does not wait (<c>RetrySeconds</c> 0).</summary>

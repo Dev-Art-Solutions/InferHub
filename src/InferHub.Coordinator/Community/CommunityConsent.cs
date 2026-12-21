@@ -16,7 +16,8 @@ public static class CommunityConsent
     private static readonly AsyncLocal<Word?> current = new();
 
     /// <summary>What a request said: may it leave the operator's machines, which account pays, and did it say yes without paying.</summary>
-    public sealed record Word(bool Accepted, string? Payer = null, bool Unpaid = false);
+    /// <remarks>Since 180 the word also carries what the sender asked to keep at home, so work that outlives its request keeps it too.</remarks>
+    public sealed record Word(bool Accepted, string? Payer = null, bool Unpaid = false, NamesAsk? Names = null);
 
     public static bool Accepted => current.Value?.Accepted == true;
 
@@ -108,11 +109,28 @@ public sealed class CommunityConsentMiddleware(RequestDelegate next)
             context.Items[typeof(ScatterPlan)] = share;
         }
 
+        // Phase 180: asked per request; refused, never ignored, where it cannot be kept — a vector of placeholders is not the one asked for.
+        var names = CommunityNames.AskOf(context.Request, context.RequestServices?.GetService<NameKeeper>(), out var namesProblem);
+
+        if (namesProblem is null && names is not null && CommunityNames.IsEmbedding(context.Request.Path))
+        {
+            namesProblem = $"{CommunityNames.Header} keeps names from a chat or a completion; an embedding of placeholders is not the embedding asked for. "
+                + $"Send it without the header, or without {InferenceCore.CommunityHeader} so that it stays on this operator's nodes";
+        }
+
+        if (namesProblem is not null)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(new { error = namesProblem });
+            return;
+        }
+
         var charged = book is { Spending: true };
-        var word = new CommunityConsent.Word(said && (!charged || payer is not null), payer, Unpaid: said && charged && payer is null);
+        var word = new CommunityConsent.Word(said && (!charged || payer is not null), payer, Unpaid: said && charged && payer is null, names);
         context.Items[typeof(CommunityConsent.Word)] = word;
 
         using var consent = CommunityConsent.Enter(word.Accepted, word.Payer, word.Unpaid);
+        using var kept = CommunityNames.Enter(names);
         await next(context);
     }
 }

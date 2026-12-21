@@ -23,9 +23,13 @@ public static class CommunityEndpoints
                 maxNodes = guests?.MaxNodes ?? 0
             };
 
+            // Phase 180: what is looked for, and how often it was — counts, never a value.
+            var keeper = services.GetService<NameKeeper>();
+            var names = keeper is null ? null : new { find = keeper.Patterns, finderModel = keeper.FinderModel, counts = keeper.Counts };
+
             if (services.GetService<PointsBook>() is not { Enabled: true } book)
             {
-                return Results.Ok(new { enabled = false, door, nodes });
+                return Results.Ok(new { enabled = false, door, nodes, names });
             }
 
             var options = services.GetRequiredService<IOptions<CommunityOptions>>().Value;
@@ -52,6 +56,7 @@ public static class CommunityEndpoints
                 // What a node's owner compares with the key their receipts name.
                 receiptKey = book.PublicKey is { } key ? PointsReceipt.Fingerprint(key) : null,
                 door,
+                names,
                 rates = new
                 {
                     promptPer1K = options.Rates.PromptPer1K,
@@ -137,6 +142,8 @@ public static class CommunityEndpoints
                 tokenMaxDays = options.Spending.TokenMaxDays,
                 // Phase 179: what a scattered batch or document gets when its sender names no share.
                 scatter = new { maxShare = options.Scatter.MaxShare, partChars = options.Scatter.PartChars, maxDocumentChars = options.Scatter.MaxDocumentChars },
+                // Phase 180: what X-InferHub-Names finds here — the patterns, and whether names are looked for at home (never by which model).
+                names = new { find = options.Names.Patterns, finder = !string.IsNullOrWhiteSpace(options.Names.FinderModel), finderMaxChars = options.Names.FinderMaxChars },
                 rates = new
                 {
                     promptPer1K = options.Rates.PromptPer1K,
@@ -147,6 +154,31 @@ public static class CommunityEndpoints
         });
 
         app.MapPost("/api/community/scatter", DocumentScatter.HandleAsync);
+
+        // Phase 180 D5: a text as a machine of another owner would be sent it, with the sender's words, the patterns and the finder.
+        app.MapPost("/api/community/names", async (NamesPreview request, HttpContext http, INodeRegistry registry, IDispatcher dispatcher, NameKeeper keeper, CancellationToken token) =>
+        {
+            if (string.IsNullOrEmpty(request.Text))
+            {
+                return Results.BadRequest(new { error = "text is required" });
+            }
+
+            var ask = CommunityNames.Current ?? new NamesAsk([], keeper);
+            IReadOnlyList<FoundName> found;
+
+            try
+            {
+                found = await keeper.FindAsync(request.Text, registry, dispatcher, token);
+            }
+            catch (NamesNotKeptException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: ex.Status);
+            }
+
+            var map = new NameMap(ask.Words, found, ask.Patterns, request.Text);
+            var sent = map.Replace(request.Text);
+            return Results.Ok(new { sent, replaced = map.Count, finder = keeper.FinderModel is not null });
+        });
 
         // The account is the one the middleware proved from the token; a request without one has nothing to ask about.
         app.MapGet("/api/community/balance", (IServiceProvider services) =>
@@ -176,6 +208,8 @@ public static class CommunityEndpoints
     }
 
     public sealed record GrantRequest(string? Account, decimal? Points);
+
+    public sealed record NamesPreview(string? Text);
 
     private static object Checking(PointsBook book, CommunityOptions options, CommunityChecks? checks) => new
     {

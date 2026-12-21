@@ -32,6 +32,8 @@ public sealed class CommunityOptions
 
     public CommunityScatterOptions Scatter { get; set; } = new();
 
+    public CommunityNamesOptions Names { get; set; } = new();
+
     public bool Persists => string.Equals(Persistence?.Trim(), PersistenceFile, StringComparison.OrdinalIgnoreCase);
 }
 
@@ -129,6 +131,32 @@ public sealed class CommunityScatterOptions
     public int WaitSeconds { get; set; } = 120;
 }
 
+/// <summary>
+/// Phase 180: what is looked for when a sender asks to keep names at home. Nothing here turns it on: the sender asks, per request, and like
+/// their yes (175 D1) it does not depend on <see cref="CommunityOptions.Enabled"/>.
+/// </summary>
+public sealed class CommunityNamesOptions
+{
+    /// <summary>
+    /// The patterns looked for (D2): email, link, iban, card, phone, ip, amount, number. Empty is all of them (a list in configuration is
+    /// added to, never replaced, so the default cannot be the full list); <c>none</c> is none.
+    /// </summary>
+    public List<string> Find { get; set; } = [];
+
+    /// <summary>The patterns <see cref="Find"/> names.</summary>
+    public IReadOnlyList<string> Patterns =>
+        Find.Count == 0 ? NameMap.PatternKinds : [.. NameMap.PatternKinds.Where(k => Find.Contains(k, StringComparer.OrdinalIgnoreCase))];
+
+    /// <summary>A model on the operator's own nodes that names the people, organisations and places in a request (D3). Empty: none.</summary>
+    public string? FinderModel { get; set; }
+
+    /// <summary>How long the finder may take before the request is refused.</summary>
+    public int FinderSeconds { get; set; } = 60;
+
+    /// <summary>The longest text the finder reads; a longer request that asked to keep its names is refused.</summary>
+    public int FinderMaxChars { get; set; } = 32_000;
+}
+
 /// <summary>Phase 178 D2: a question for one model, and words of which an honest answer contains at least one.</summary>
 public sealed class CommunityKnownAnswer
 {
@@ -217,6 +245,22 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
         ScatterAtLeast(nameof(CommunityScatterOptions.MaxDocumentChars), options.Scatter.MaxDocumentChars, 1);
         ScatterAtLeast(nameof(CommunityScatterOptions.Parallel), options.Scatter.Parallel, 1);
         ScatterAtLeast(nameof(CommunityScatterOptions.WaitSeconds), options.Scatter.WaitSeconds, 1);
+
+        // A misspelt kind would find nothing, and look as if it worked (180).
+        foreach (var kind in options.Names.Find.Where(k => !NameMap.PatternKinds.Contains(k, StringComparer.OrdinalIgnoreCase) && !string.Equals(k, "none", StringComparison.OrdinalIgnoreCase)))
+        {
+            failures.Add($"Community:Names:Find '{kind}' is not a pattern ({string.Join(", ", NameMap.PatternKinds)}, or none).");
+        }
+
+        if (options.Names.FinderSeconds < 1)
+        {
+            failures.Add($"Community:Names:FinderSeconds must be at least 1 (got {options.Names.FinderSeconds}).");
+        }
+
+        if (options.Names.FinderMaxChars < 1)
+        {
+            failures.Add($"Community:Names:FinderMaxChars must be at least 1 (got {options.Names.FinderMaxChars}).");
+        }
 
         if (options.Checking.Enabled && !options.Enabled)
         {

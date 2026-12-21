@@ -254,6 +254,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 177 | [Points buy compute](#points-buy-compute-v3138) — `Community:Spending:Enabled`: a request carries a token its account's key signed, holds the most it can cost and pays the nodes after; points appear only by an operator's grant (done) | `v3.138.0` |
 | 178 | [Work is checked](#work-is-checked-v3139) — `Community:Checking:Enabled`: questions whose answer you know, and a share of answers asked again of your own machine; what a node earned waits for the check, and a failed one takes it back and costs the node its turn (done) | `v3.139.0` |
 | 179 | [Scattered work](#scattered-work-v3140) — `X-InferHub-Scatter`: a batch, or a long document, is split between machines of different owners so that no account gets more than the share you allow, and the answer is put together on the coordinator (done) | `v3.140.0` |
+| 180 | [Names stay home](#names-stay-home-v3141) — `X-InferHub-Names: keep`: names, addresses and numbers become placeholders before a request goes to a machine of another owner, and come back in the answer; found by your own word list, by patterns, and by a model on your own machine (done) | `v3.141.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1830,6 +1831,55 @@ reads all of them, so it runs **only on your own machines**; `combineModel` name
 | `MaxDocumentChars` | `1000000` | The longest document taken. |
 | `Parallel` | `4` | Parts of one document in flight at once. |
 | `WaitSeconds` | `120` | How long a part waits for a machine that may still take it. |
+
+### Names stay home (v3.141+)
+
+A machine that answers a request reads it. With one more header, **the names in it do not leave your machines**: before a request goes
+to a machine of another owner, the coordinator puts placeholders where the names, addresses and numbers were, and puts the values back
+in the answer.
+
+```
+POST /api/chat   X-InferHub-Community: accept   X-InferHub-Names: keep   X-InferHub-Names-Words: Ivan Petrov, Acme
+{ "model": "llama3.1:8b", "messages": [{ "role": "user", "content": "Write to Ivan Petrov (ivan@example.com) that Acme owes him €1,250." }] }
+```
+
+The machine that answers is sent `Write to NAME_1 (EMAIL_1) that NAME_2 owes him AMOUNT_1.` It answers `Dear NAME_1, …`, and you
+read `Dear Ivan Petrov, …`. A stream comes back the same way: a placeholder cut between two pieces waits for the next one.
+
+What becomes a placeholder:
+
+- **Your own words** — `X-InferHub-Names-Words`, separated by commas, each percent-encoded where it is not ASCII
+  (`%D0%93%D0%B5%D0%BE%D1%80%D0%B3%D0%B8` for Георги). Whole words, in any case. The words alone also mean `keep`.
+- **What a pattern recognises** — emails, links, IBANs (with a correct check), card numbers (with a correct check digit), phone numbers
+  that start with `+`, `0` or `(`, IPv4 addresses, amounts next to a currency (`€`, `$`, `£`, `лв`, `EUR`, `USD`, `BGN`…) and numbers of
+  five digits or more. `Community:Names:Find` chooses which.
+- **What your own machine finds** — with `Community:Names:FinderModel`, a model on one of your own nodes reads the request first and
+  names the people, organisations and places in it (`PERSON_1`, `ORG_1`, `PLACE_1`). It runs only when a machine of another owner could
+  answer. If none of your nodes can run it, or it gives no list, **the request is not sent** (`503`).
+
+`POST /api/community/names {"text": "…"}`, with the same headers, shows what a machine of another owner would be sent, without sending it.
+
+- **Your own machines get the text as it is**, and so does a cloud provider you configured. Only what goes to a machine of another owner
+  is changed.
+- It works on every chat and completion route, on batches and on scattered documents. On an embedding it is a `400`: a vector of
+  placeholders is not the vector you asked for.
+- The values are kept for as long as the request runs and are never written down or logged. `GET /api/admin/community` counts how
+  many were replaced.
+
+**Know what it does not do:**
+
+- **It only replaces what it recognises.** A name not in your list that the finder misses, a nickname, an address written in an odd way,
+  a phone number like `555-123-4567` — these are sent as they are. The topic of the request is always visible.
+- Pictures, and the `context` of an `/api/generate` call, are sent as they are.
+- A model may rewrite a placeholder (`Name_1`, `NAME 1`); then you read it as it was written. Numbers that a task needs to calculate
+  with become placeholders too: leave out `amount` and `number` for such work.
+
+| `Community:Names:` | Default | |
+|---|---|---|
+| `Find` | all | The patterns: `email`, `link`, `iban`, `card`, `phone`, `ip`, `amount`, `number`; `none` for none. |
+| `FinderModel` | — | A model on your own nodes that finds people, organisations and places. |
+| `FinderSeconds` | `60` | How long the finder may take before the request is refused. |
+| `FinderMaxChars` | `32000` | The longest text the finder reads; a longer request with `keep` is refused (`413`). |
 
 ### A long answer as a job you can follow (v3.103+)
 
@@ -6629,6 +6679,7 @@ runs hub-local by default, or on a node replica when one exists.
 | `GET`  | `/api/vector/{collection}/{id}` | Fetch a single record. |
 | `DELETE` | `/api/vector/{collection}/{id}` | Tombstone a record. |
 | `POST` | `/api/community/scatter` | A long document [split between machines of different owners](#scattered-work-v3140) (v3.140+). |
+| `POST` | `/api/community/names` | What a machine of another owner [would be sent](#names-stay-home-v3141) for a text, with placeholders (v3.141+). |
 | `POST` | `/api/embed` (+ `/api/embeddings`) | Drop-in Ollama-shaped embeddings endpoint (independent of the store). |
 
 **Admin-plane endpoints** (admin scope, `Auth:AdminApiKeys`, audited):
