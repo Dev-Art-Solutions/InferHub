@@ -83,7 +83,10 @@ public sealed record ShardPeer(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("endpoint")] string Endpoint,
     [property: JsonPropertyName("thumbprint")] string Thumbprint,
-    [property: JsonPropertyName("relay")] bool Relay = false);
+    [property: JsonPropertyName("relay")] bool Relay = false,
+    /// <summary>Phase 181 D3: this peer may measure the round trip to this node, and never reach its worker. Sent to the head of a
+    /// group whose ends stay home, about each community node: the head dials them, they do not dial it. A node before 3.142 ignores it.</summary>
+    [property: JsonPropertyName("noWorker"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NoWorker = false);
 
 /// <summary>The hub's list for one node (D1). Replaces the previous one whole; empty closes every door. <see cref="Relay"/>
 /// (139) is this node's own way to the hub's relay, present only when both said yes.</summary>
@@ -219,7 +222,10 @@ public sealed record ShardGroupSpec(
     [property: JsonPropertyName("community")] bool Community = false,
     [property: JsonPropertyName("draft"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Draft = null,
     [property: JsonPropertyName("draftTokens"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int DraftTokens = 0,
-    [property: JsonPropertyName("slots"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Slots = 0);
+    [property: JsonPropertyName("slots"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Slots = 0,
+    /// <summary>Phase 181 D1: the first and the last this many layers, and the output, run on the head; the members hold only the
+    /// middle. 0 and absent: 136's layout. The hub sends it only to a head of 3.142 or later.</summary>
+    [property: JsonPropertyName("homeLayers"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int HomeLayers = 0);
 
 /// <summary>The hub's list for one head (D1). Replaces the previous one whole; a group not in it is stopped.</summary>
 public sealed record ShardGroupList(
@@ -316,6 +322,57 @@ public static class ShardLayers
 
         return Enumerable.Range(0, weights.Count).Select(d => (Math.Max(0, first[d]), count[d], d == output)).ToArray();
     }
+
+    /// <summary>
+    /// Phase 181 D1: a split whose ends stay on the head. The first <paramref name="ends"/> layers are left on the head's CPU
+    /// (<c>-ngl n + 1 - ends</c>: llama.cpp keeps the layers below <c>n + 1 - ngl</c> on the host), the members hold the middle in
+    /// proportion to their weights, and the head's own worker — the last device — the last <paramref name="ends"/> layers and the
+    /// output. Whole layer counts, so <see cref="TensorSplit"/> is exact under <see cref="Split"/>'s rule. Null when the model has too
+    /// few layers for both ends and one layer per member.
+    /// </summary>
+    public static HomeEndsSplit? HomeEnds(int layers, int ends, IReadOnlyList<long> memberWeights)
+    {
+        var middle = layers - 2 * ends;
+
+        if (ends < 1 || memberWeights.Count == 0 || middle < memberWeights.Count)
+        {
+            return null;
+        }
+
+        // Largest remainder over the members' weights, at least one layer each.
+        var total = (double)memberWeights.Sum(w => Math.Max(1, w));
+        var spare = middle - memberWeights.Count;
+        var exact = memberWeights.Select(w => spare * Math.Max(1, w) / total).ToArray();
+        var counts = exact.Select(x => 1 + (int)Math.Floor(x)).ToArray();
+        var left = middle - counts.Sum();
+
+        foreach (var i in Enumerable.Range(0, counts.Length).OrderByDescending(i => exact[i] - Math.Floor(exact[i])).ThenBy(i => i).Take(left))
+        {
+            counts[i]++;
+        }
+
+        var members = new List<(int First, int Count)>();
+        var at = ends;
+
+        foreach (var count in counts)
+        {
+            members.Add((at, count));
+            at += count;
+        }
+
+        return new HomeEndsSplit(layers, ends, members, layers - ends);
+    }
+}
+
+/// <summary>Phase 181 D1: the layers of a group whose ends stay home — 0 to <see cref="Ends"/> − 1 on the head's CPU, the members in
+/// order, then <see cref="LastFirst"/> to the end and the output on the head's own worker.</summary>
+public sealed record HomeEndsSplit(int Layers, int Ends, IReadOnlyList<(int First, int Count)> Members, int LastFirst)
+{
+    /// <summary><c>-ngl</c>: every layer from <see cref="Ends"/> on, the output counted as one.</summary>
+    public int GpuLayers => Layers + 1 - Ends;
+
+    /// <summary><c>--tensor-split</c> over the members and then the head's own worker, as layer counts.</summary>
+    public IReadOnlyList<long> TensorSplit => Members.Select(m => (long)m.Count).Append(Ends + 1).ToArray();
 }
 
 /// <summary>What llama.cpp's <c>rpc-server</c> prints when it starts, read line by line (phase 134, D2).</summary>

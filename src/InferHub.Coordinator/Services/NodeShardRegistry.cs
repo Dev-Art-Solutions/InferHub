@@ -66,6 +66,15 @@ public sealed class ShardGroupDefinition
 
     public bool IsCommunity => string.Equals(Mode?.Trim(), "community", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Phase 181 D1: in a community group, the first and the last this many layers and the output run on <see cref="Head"/> —
+    /// the operator's own node, named here — and the community members hold only the middle: no plain text, no token and no logit
+    /// leaves the head. 0 (the default): 138's group, headed by a community node. What the members still receive is the hidden state
+    /// between layers, which rebuilds the text (181 D2): this moves who holds the text, it does not hide it.</summary>
+    public int HomeLayers { get; set; }
+
+    /// <summary>Phase 181: a community group whose ends stay on the operator's own head.</summary>
+    public bool EndsAtHome => IsCommunity && HomeLayers > 0;
+
     /// <summary>Phase 144: <c>auto</c> — the coordinator picks the head (a node that holds <see cref="Model"/> and may head) and the
     /// members (its peers, by their offers and its round trips to them). <see cref="Head"/> pins the head; <see cref="Members"/>,
     /// when given, is the pool it picks from.</summary>
@@ -127,6 +136,9 @@ public sealed record ShardGroupStatus(
 
     /// <summary>Phase 144: <c>private</c>, <c>community</c> or <c>auto</c> — whether a person or the coordinator chose the members.</summary>
     public string Mode { get; init; } = "private";
+
+    /// <summary>Phase 181: how many layers at each end, and the output, stay on the head; 0 when the group is not one whose ends stay home.</summary>
+    public int HomeLayers { get; init; }
 }
 
 /// <summary>
@@ -250,11 +262,27 @@ public sealed class ShardPeerPublisher(
             var substitutions = new List<string>();
 
             var community = definition.IsCommunity;
+            var home = definition.EndsAtHome;
+
+            if (why is null && definition.HomeLayers > 0 && !community)
+            {
+                why = "HomeLayers keeps the ends of a community group on the operator's own head; this group is not Mode: community";
+            }
 
             if (why is null && community)
             {
+                // Phase 181 D1: with HomeLayers the head is the operator's own node — the one machine the text stays on — so it must
+                // not be a stranger's, and it must know what to do with the field.
+                if (home && (shards.Of(head!.NodeId)?.Community == true || head.Community is not null || head.Sealed == true))
+                {
+                    why = $"{head.Name} is not the operator's own node (it lends itself to the community, or it is sealed), so the ends cannot stay home on it";
+                }
+                else if (home && !AtLeast(head!.Version, 3, 142))
+                {
+                    why = $"{head.Name} runs {head.Version}; a head keeps the ends home from 3.142";
+                }
                 // Phase 138 D3: the head runs it and sees every prompt, so it opted in too; the members are picked here.
-                if (shards.Of(head!.NodeId)?.Community != true || head.Sealed == true)
+                else if (!home && (shards.Of(head!.NodeId)?.Community != true || head.Sealed == true))
                 {
                     why = $"{head.Name} has not joined community groups (Node:Shards:Community and CommunityAcceptRisk), so it cannot head one";
                 }
@@ -351,7 +379,12 @@ public sealed class ShardPeerPublisher(
 
             var loads = new List<string>();
 
-            if (why is null)
+            if (why is null && home)
+            {
+                // Phase 181: a member's place is not 143's split of the weights, so it is not asked to fill a cache it would fill wrong.
+                loads.AddRange(members.Select(m => $"{m.Node.Name}: over the network (the ends stay home, so its layers are not 143's split)"));
+            }
+            else if (why is null)
             {
                 // Phase 143 D1: every member is told its place in the split first. One that can fill its cache (it reports
                 // seeds) holds the group back until it has said whether it holds the file and, if so, until it is done; one
@@ -415,7 +448,8 @@ public sealed class ShardPeerPublisher(
                     community,
                     string.IsNullOrWhiteSpace(definition.Draft) ? null : definition.Draft.Trim(),
                     Math.Max(0, definition.DraftTokens),
-                    Math.Max(0, definition.Slots)));
+                    Math.Max(0, definition.Slots),
+                    home ? definition.HomeLayers : 0));
             }
 
             // Phase 145 D3: a stand-in is remembered only while the group is sent with it; a group not sent has nothing to reload.
@@ -449,7 +483,8 @@ public sealed class ShardPeerPublisher(
             {
                 Loads = loads,
                 Placement = placed.Notes ?? [],
-                Mode = auto ? "auto" : community ? "community" : "private"
+                Mode = auto ? "auto" : community ? "community" : "private",
+                HomeLayers = home ? definition.HomeLayers : 0
             });
         }
 
@@ -822,22 +857,53 @@ public sealed class ShardPeerPublisher(
         }
 
         var lists = new Dictionary<string, ShardPeerList>(StringComparer.Ordinal);
+        var homeHeads = HomeHeads(eligible.Select(e => e.Node).ToArray());
 
         foreach (var node in registry.Snapshot(now))
         {
             var me = eligible.FirstOrDefault(e => e.Node.ConnectionId == node.ConnectionId);
+            var meHome = me.Node is not null && homeHeads.Contains(me.Node.NodeId);
             lists[node.ConnectionId] = new ShardPeerList(me.Node is null
                 ? []
                 : eligible
-                    // Phase 138 D2: one organisation, or both opted into community (across organisations).
-                    .Where(e => e.Node.ConnectionId != node.ConnectionId && (string.Equals(e.Organisation, me.Organisation, StringComparison.Ordinal) || (e.Community && me.Community)))
-                    .Select(e => e.Peer)
+                    // Phase 138 D2: one organisation, or both opted into community (across organisations). Phase 181 D3: the head of a
+                    // group whose ends stay home and the community nodes — and on the head's list they may not reach its worker.
+                    .Where(e => e.Node.ConnectionId != node.ConnectionId && (string.Equals(e.Organisation, me.Organisation, StringComparison.Ordinal) || (e.Community && me.Community)
+                        || (meHome && e.Community) || (me.Community && homeHeads.Contains(e.Node.NodeId))))
+                    .Select(e => meHome && e.Community ? e.Peer with { NoWorker = true } : e.Peer)
                     .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
                     .ToArray(),
                 me.Node is not null && me.Peer.Relay ? new ShardRelayInfo(relay!.Host, relay.Port, me.Node.NodeId, relay.KeyFor(me.Node.NodeId)) : null);
         }
 
         return lists;
+    }
+
+    /// <summary>Phase 181 D3: the operator's own nodes named as the head of a community group whose ends stay home.</summary>
+    private HashSet<string> HomeHeads(IReadOnlyList<Services.NodeSnapshot> nodes)
+    {
+        var heads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var definition in Definitions.Values.Where(d => d.EndsAtHome && !string.IsNullOrWhiteSpace(d.Head)))
+        {
+            var key = definition.Head!.Trim();
+            var node = nodes.FirstOrDefault(n => string.Equals(n.NodeId, key, StringComparison.OrdinalIgnoreCase))
+                       ?? nodes.FirstOrDefault(n => string.Equals(n.Name, key, StringComparison.OrdinalIgnoreCase));
+
+            if (node is not null && shards.Of(node.NodeId)?.Community != true && node.Community is null && node.Sealed != true)
+            {
+                heads.Add(node.NodeId);
+            }
+        }
+
+        return heads;
+    }
+
+    /// <summary>Whether a node's version is at least major.minor — "3.142.0", "3.142.0-rc.1" and "3.142.0+abc" all are 3.142.</summary>
+    internal static bool AtLeast(string? version, int major, int minor)
+    {
+        var core = (version ?? "").Split('-', '+')[0];
+        return Version.TryParse(core, out var parsed) && (parsed.Major, parsed.Minor).CompareTo((major, minor)) >= 0;
     }
 
     /// <summary>Sends each node its list when it differs from the last one it was sent.</summary>

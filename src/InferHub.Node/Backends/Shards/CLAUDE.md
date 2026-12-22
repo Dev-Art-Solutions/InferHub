@@ -6,7 +6,8 @@ several nodes: the group estimate, a node's shard worker, the mTLS tunnel betwee
 (private cloud and community), the relay for nodes with no direct path — and since 142 the track that takes it past the 8B lab:
 a 70B no node holds, (143) a member that loads its layers from its own copy of the file, (144) a group the coordinator places itself,
 and (145) a request that survives a member vanishing and a member that takes its place back, (146) a draft model on the head, (147)
-several requests at once, counted by the group's own engine, and (148) which node gave how much to groups, shown and never enforced.
+several requests at once, counted by the group's own engine, and (148) which node gave how much to groups, shown and never enforced;
+(181) a community group whose ends stay on the operator's own node, gated on an attack that rebuilt every token from the middle.
 
 > **Read the root `CLAUDE.md` first, then `src/InferHub.Node/Backends/CLAUDE.md`** (118's estimate, 95's `EngineProcess`, 120's
 > management jobs — all used here). The invariants that bind hardest: **the RPC port is never reachable off the node**
@@ -614,3 +615,52 @@ netem on one PC); a real router's NAT, loss and idle timeouts; a 70B on anything
 slots on a group placed by the hub (each was checked on its own); a head that vanishes mid-answer (retry covers members); numbers of
 148 across a coordinator restart (they start again, by design). 148's one-off "the spare's group did not run again within 300 s" did
 not recur (16 s here); the script now keeps the logs if it does.
+
+### Phase 181 (a community group whose ends stay home — and the attack that says what that is worth)
+
+Files: Shared `ShardGroupSpec.HomeLayers`, `ShardPeer.NoWorker`, `ShardLayers.HomeEnds` / `HomeEndsSplit`; hub `ShardGroupDefinition.HomeLayers` /
+`EndsAtHome`, the head check, the seeds skipped and the spec in `ComputeAll`, `HomeHeads` and the peers in `Compute`, `AtLeast`;
+`ShardContribution.ByWorker`; node `ShardGroupHost` (`Endpoints`, `HomeSplit`, `BlockCountAsync`, `Arguments`, `LayersAsync`), `ShardTunnel`
+(`noWorker`, `MayUseWorker`); `deploy/lab/shards/home-lab.sh` and `deploy/lab/shards/attack/`. Track: `plan/roadmap-v3.136-community-compute.md`.
+
+**D1 — `HomeLayers: E` on a `Mode: community` group keeps the first E layers, the last E layers and the output on the head, which is the
+operator's own node, named.** In 138 the head was a community node, and the head is the one machine that reads every prompt in plain text
+(it tokenizes it) and every answer (it samples it): a stranger held both. Now no text, no token id and no logit reaches a stranger's machine.
+Mechanics, read from llama.cpp's loader and checked on the wire: layers below `n + 1 - ngl` stay on the host, so `-ngl n + 1 - E` keeps the
+first E on the head's CPU; the endpoints are the members, then the head's own worker **last**, the device that takes the last layers and the
+output; `--tensor-split` is whole layer counts (the middle by the members' weights, largest remainder, one each at least), exact under 137 D4's
+rule — `ShardLayersTests` checks it against the loader written out independently; `--no-op-offload`, because llama.cpp may otherwise run a
+large batch of the host's layers on a device, and every device but the last is a stranger's (with it on, a 72-token prompt sent no `blk.0`/`blk.1`
+weight to the stranger at b11417 — the flag is a guarantee, not a fix). The head must not be a community node, a community guest (176) or sealed,
+and must be 3.142 or later: an older head ignores the field and would run 136's layout, last layers and output on a stranger. A member's place
+is not 143's split, so it is not asked to fill a cache (it loads over the network). The head reports itself twice among the layers — its CPU's
+first ones, its worker's last ones — and 148/175 D6 add its rows up (`ByWorker`), so it is counted once. *Rejected:* the head's worker listed
+twice in `--rpc` (one RPC endpoint as two devices is not something llama.cpp promises to accept); a stranger at the head with only the ends
+moved (it still reads every prompt).
+
+**D2, load-bearing — the gate was an attack on our own lab, and it rebuilt every token.** `deploy/lab/shards/attack/`: a recording proxy in
+front of the stranger's `rpc-server` keeps every byte the head sends it; on each step that is `ffn_inp-(E-1)` and `ffn_out-(E-1)` (llama.cpp
+adds the residual on the next device) with `inp_pos`. The attacker holds the same public GGUF, and for each position runs the first E layers
+for every token of the vocabulary after the prefix it already rebuilt, keeping the nearest hidden state — no training. Qwen2.5-0.5B-Instruct
+Q4_K_M, a prompt with a name, a PIN, a landlord and a street, 48 tokens answered: **119 of 119 tokens back at E = 1, 2, 4 and 8**, the system
+prompt, the PIN and the answer included, in 1–8 minutes on one RTX 3090 Ti; the nearest candidate was 500–1350 times nearer than the second.
+Llama 3.2 1B at E = 2: 121 of 121. So the roadmap's rule applies: **a split model is sold as capacity, never as privacy.**
+What `HomeLayers` changes is *who* holds the text — the operator instead of a stranger in plain text — and how much work rebuilding it takes.
+The text, the 403's sentence and every document say so; nothing says "private", "hidden" or "encrypted". *Rejected:* noise on the hidden state
+(it buys little against a search that only ranks candidates, and costs the answer); permuting dimensions (the stranger's own layers undo it);
+shipping without the attack (the published papers, arXiv 2503.09022 and 2503.09291, say the same; our number is the one we can stand behind).
+
+**D3 — the head dials the community and none of them may reach its worker.** The home head and the community nodes are peers across
+organisations (`HomeHeads`), and on the head's list each community node carries `noWorker`: its tunnel answers that peer's pings (the round
+trips the console shows) and closes a worker connection from it, logged. The head's worker holds the ends — reaching it would read them.
+Without the group, 135's rule again. *Rejected:* leaving the head out of the strangers' lists (both ends check the thumbprint, so the head's
+own dial would be refused).
+
+**The lab (2026-12-22, `home-lab.sh` on `:dev` images, llama.cpp b11417's Ubuntu release as the lab engine because b12182 no longer builds —
+its UI assets are fetched from a host that refuses):** shard-h own, shard-b/c community. The group ran: `shard-h 0-1`, `shard-b 2-11`, `shard-c
+12-21`, `shard-h 22-23 +output`, `--rpc <b>,<c>,<own> -ngl 23 --tensor-split 10,10,3 --no-op-offload`; 403 without the header, the answer with
+it, the same text twice; shard-b's forward to shard-h answered 0 bytes to an RPC HELLO and shard-h logged the refusal.
+
+**Not established:** GPUs; a model above 1B attacked (the method does not depend on size, the GPU time does); an attacker who sees only
+part of the middle (two strangers — each one's input is the hidden state after the layers before it, and the first one's is D2's); a
+defence that works — none is offered.

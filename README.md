@@ -255,6 +255,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 178 | [Work is checked](#work-is-checked-v3139) — `Community:Checking:Enabled`: questions whose answer you know, and a share of answers asked again of your own machine; what a node earned waits for the check, and a failed one takes it back and costs the node its turn (done) | `v3.139.0` |
 | 179 | [Scattered work](#scattered-work-v3140) — `X-InferHub-Scatter`: a batch, or a long document, is split between machines of different owners so that no account gets more than the share you allow, and the answer is put together on the coordinator (done) | `v3.140.0` |
 | 180 | [Names stay home](#names-stay-home-v3141) — `X-InferHub-Names: keep`: names, addresses and numbers become placeholders before a request goes to a machine of another owner, and come back in the answer; found by your own word list, by patterns, and by a model on your own machine (done) | `v3.141.0` |
+| 181 | [Ends at home: your own machine keeps the text](#ends-at-home-your-own-machine-keeps-the-text-v3142) — `ShardGroups:<name>:HomeLayers`: a community group's first and last layers and the output run on your own node; we attacked the middle and every token came back, so it is capacity, not privacy (done) | `v3.142.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1257,6 +1258,35 @@ POST /v1/chat/completions   X-InferHub-Community: accept   {"model": "llama-8b-c
 - **Measured in the lab** (`deploy/lab/shards/community-lab.sh`): the coordinator picked the two
   community nodes and never the private one with the same memory. The sealed node refused to start.
   A chat without the header got the 403, and with it the answer.
+
+### Ends at home: your own machine keeps the text (v3.142+)
+
+In a community group the head is a stranger's machine, and the head reads every prompt and writes every answer. With `HomeLayers`, **one of
+your own nodes is the head**, and it keeps the first and the last layers and the output. The community machines run only the middle.
+
+```jsonc
+"ShardGroups": { "home-split": { "Mode": "community", "Head": "my-node", "Workers": 2, "HomeLayers": 2, "Model": "llama31-8b.gguf" } }
+```
+
+- **No prompt text, no token and no part of the answer reaches a community machine.** Your node turns the prompt into numbers, runs the first
+  layers, and the community machines get only what comes out of them. The last layers and the choice of each next word are on your node again.
+- **The head must be your own node**, running 3.142 or later: not one that lends itself to the community, not a community guest, not sealed.
+  `GET /api/admin/shards/groups` says why when it is not.
+- **The community machines cannot reach your node's shard worker.** They may measure the round trip to it; a connection to the worker is closed.
+- The client still accepts in each request (`X-InferHub-Community: accept`).
+
+**Know what it does not do. We attacked it ourselves, and every token came back.** What a middle machine receives is the model's working state
+after your layers. Somebody who has the same public model can try every word of the vocabulary, position by position, and keep the one that
+gives the same state. On our lab, with Qwen2.5 0.5B and a prompt holding a name, a PIN and an address, a recording of the wire gave back **119
+of 119 tokens** — the PIN, the address and the answer — with 1, 2, 4 and 8 layers kept at home, in 1 to 8 minutes on one gaming GPU;
+Llama 3.2 1B gave back 121 of 121. Published
+research says the same (arXiv 2503.09022, 2503.09291). So a split model is **more capacity, not privacy**. What `HomeLayers` changes is who
+holds your text in plain form: your machine instead of a stranger's. The attack is in `deploy/lab/shards/attack/`, so you can run it on your
+own group.
+
+| `ShardGroups:<name>:` | Default | |
+|---|---|---|
+| `HomeLayers` | `0` | With `Mode: community`: how many layers at each end, and the output, run on `Head`. `0`: the head is a community node (v3.98). |
 
 ### Nodes behind a home router: the coordinator's relay (v3.99+)
 

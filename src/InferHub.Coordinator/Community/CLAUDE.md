@@ -5,6 +5,8 @@ owners nobody here knows answer requests whose senders agreed to it, and earn po
 
 > **Read the root `CLAUDE.md` first** — rules 4 and 7. Not the same thing as a community *group* (138): `Node:Shards:Community`
 > lends memory to a split model, `Node:Community` answers whole requests. They share the sender's header and nothing else.
+> Since 181 a community group can keep its ends on the operator's own head (`ShardGroups:<name>:HomeLayers`), and the attack that
+> rebuilt every token from its middle is the track's "what can be hidden" answer for 181: `src/InferHub.Node/Backends/Shards/CLAUDE.md` Phase 181.
 
 ## Where things are
 

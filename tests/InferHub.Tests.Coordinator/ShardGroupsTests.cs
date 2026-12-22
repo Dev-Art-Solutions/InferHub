@@ -41,7 +41,7 @@ public sealed class ShardGroupsTests : IDisposable
     }
 
     private void Node(string id, long ramMiB = 3072, string protocol = "8.0.1", string? organisation = null, bool enroll = true, string state = NodeShardState.Running, IReadOnlyList<ShardSeedState>? seeds = null,
-        IReadOnlyList<ShardPeerState>? peers = null, IReadOnlyList<ShardModelFile>? models = null, bool? mayHead = null)
+        IReadOnlyList<ShardPeerState>? peers = null, IReadOnlyList<ShardModelFile>? models = null, bool? mayHead = null, string version = "3.96.0")
     {
         if (enroll)
         {
@@ -50,7 +50,7 @@ public sealed class ShardGroupsTests : IDisposable
             authority.Enroll(new NodeEnrollRequest(token, id, id, Convert.ToBase64String(key.ExportSubjectPublicKeyInfo())));
         }
 
-        registry.Upsert("conn-" + id, new NodeRegistration(id, "shard-" + id, "http://x", "3.96.0"), DateTimeOffset.UtcNow);
+        registry.Upsert("conn-" + id, new NodeRegistration(id, "shard-" + id, "http://x", version), DateTimeOffset.UtcNow);
         shards.Report(new NodeShardState(id, state, ramMiB, 0, "127.0.0.1:50052", protocol, [], null, DateTimeOffset.UtcNow,
             new ShardTunnelState(50053, $"shard-{id}:50053", null, null), peers, Seeds: seeds, Models: models, MayHead: mayHead), IPAddress.Loopback);
     }
@@ -595,6 +595,80 @@ public sealed class ShardGroupsTests : IDisposable
         Community("a");
         Community("c");
         Assert.Equal("only 2 community node(s) can take part now; the group wants 3", Assert.Single(Compute().Status).Why);
+    }
+
+    [Fact]
+    public void WithHomeLayersTheOperatorsOwnNodeHeadsAndTheCommunityHoldsOnlyTheMiddle()
+    {
+        // Phase 181 D1: the head is the operator's own node, named; the members are picked from the community as in 138.
+        options.Groups.Clear();
+        options.Groups["llama-8b-home"] = new ShardGroupDefinition { Mode = "community", Head = "shard-h", Workers = 2, Model = "llama31-8b.gguf", HomeLayers = 2 };
+        Node("h", version: "3.142.0");
+        Community("b", 4096, organisation: "bob");
+        Community("c", 2048, organisation: "carol");
+
+        var (lists, status) = Compute();
+
+        var spec = Assert.Single(lists["conn-h"].Groups);
+        Assert.Equal(2, spec.HomeLayers);
+        Assert.True(spec.Community);
+        Assert.Equal(["b", "c"], spec.Members.Select(m => m.NodeId));
+        var group = Assert.Single(status);
+        Assert.True(group.Ready, group.Why);
+        Assert.Equal(2, group.HomeLayers);
+        // 143's cache is filled by 143's split, which these members do not hold.
+        Assert.All(group.Loads, l => Assert.Contains("over the network (the ends stay home", l));
+        Assert.Empty(lists["conn-b"].Groups);
+    }
+
+    [Fact]
+    public void TheEndsStayHomeOnlyOnAnOwnNodeThatKnowsHowAndOnlyInACommunityGroup()
+    {
+        options.Groups.Clear();
+        options.Groups["llama-8b-home"] = new ShardGroupDefinition { Mode = "community", Head = "shard-h", Workers = 1, Model = "llama31-8b.gguf", HomeLayers = 2 };
+        Community("b");
+
+        // A stranger's machine is not home.
+        Community("h");
+        Assert.Contains("is not the operator's own node", Assert.Single(Compute().Status).Why);
+
+        // An own node that would ignore the field would run 136's layout and send the last layers and the output out.
+        shards.Forget("h");
+        Node("h", version: "3.141.0");
+        Assert.Equal("shard-h runs 3.141.0; a head keeps the ends home from 3.142", Assert.Single(Compute().Status).Why);
+
+        Node("h", version: "3.142.0-rc.1");
+        Assert.True(Assert.Single(Compute().Status).Ready);
+
+        options.Groups["llama-8b-home"].Mode = "private";
+        options.Groups["llama-8b-home"].Members = ["shard-b"];
+        Assert.Contains("this group is not Mode: community", Assert.Single(Compute().Status).Why);
+    }
+
+    [Fact]
+    public void AHomeHeadDialsTheCommunityAndNoneOfThemMayReachItsWorker()
+    {
+        // Phase 181 D3: the head and the community nodes peer across organisations; on the head's list each one is noWorker.
+        options.Groups.Clear();
+        options.Groups["llama-8b-home"] = new ShardGroupDefinition { Mode = "community", Head = "shard-h", Workers = 1, Model = "llama31-8b.gguf", HomeLayers = 1 };
+        Node("h", organisation: "operator", version: "3.142.0");
+        Node("o", organisation: "operator");
+        Community("b", organisation: "bob");
+
+        var lists = Publisher().Compute();
+
+        var head = lists["conn-h"].Peers.ToDictionary(p => p.NodeId);
+        Assert.True(head["b"].NoWorker);
+        Assert.False(head["o"].NoWorker);
+        var stranger = Assert.Single(lists["conn-b"].Peers);
+        Assert.Equal("h", stranger.NodeId);
+        Assert.False(stranger.NoWorker);
+        // The operator's other node is not the head: no stranger on its list.
+        Assert.Equal(["h"], lists["conn-o"].Peers.Select(p => p.NodeId));
+
+        // Without the group, 135's rule again.
+        options.Groups.Clear();
+        Assert.Empty(Publisher().Compute()["conn-b"].Peers);
     }
 
     public void Dispose()

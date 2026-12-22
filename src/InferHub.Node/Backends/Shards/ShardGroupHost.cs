@@ -275,20 +275,29 @@ public sealed class ShardGroupHost : IHostedService, IAsyncDisposable
     /// The arguments for one group's <c>llama-server</c> (D3): the model, its own worker then one forward per member, every
     /// layer on those devices in that order, the shares by weight, the context, loopback, the group's name as the alias.
     /// </summary>
-    public static IReadOnlyList<string> Arguments(ShardGroupSpec spec, string modelPath, IReadOnlyList<string> endpoints, int port, int? threads, string? draftPath = null)
+    public static IReadOnlyList<string> Arguments(ShardGroupSpec spec, string modelPath, IReadOnlyList<string> endpoints, int port, int? threads, string? draftPath = null, HomeEndsSplit? home = null)
     {
+        // Phase 181 D1: with the ends at home the endpoints are the members then the head's own worker, the first layers stay on this
+        // node's CPU (-ngl), and the split is in whole layers. --no-op-offload: llama.cpp may otherwise run a large batch of the CPU's
+        // layers on a device — and every device but the last is a stranger's.
+        var split = home is not null ? home.TensorSplit : new[] { spec.HeadWeight }.Concat(spec.Members.Select(m => m.Weight)).ToArray();
         var args = new List<string>
         {
             "-m", modelPath,
             "--rpc", string.Join(',', endpoints),
             "--device", string.Join(',', endpoints.Select((_, i) => "RPC" + i.ToString(CultureInfo.InvariantCulture))),
-            "-ngl", "999",
-            "--tensor-split", string.Join(',', new[] { spec.HeadWeight }.Concat(spec.Members.Select(m => m.Weight)).Select(w => Math.Max(1, w).ToString(CultureInfo.InvariantCulture))),
+            "-ngl", home is not null ? home.GpuLayers.ToString(CultureInfo.InvariantCulture) : "999",
+            "--tensor-split", string.Join(',', split.Select(w => Math.Max(1, w).ToString(CultureInfo.InvariantCulture))),
             "-c", Math.Max(512, spec.Context).ToString(CultureInfo.InvariantCulture),
             "--host", "127.0.0.1",
             "--port", port.ToString(CultureInfo.InvariantCulture),
             "--alias", spec.Name
         };
+
+        if (home is not null)
+        {
+            args.Add("--no-op-offload");
+        }
 
         if (spec.Slots > 0)
         {
@@ -487,7 +496,13 @@ public sealed class ShardGroupHost : IHostedService, IAsyncDisposable
     /// <summary>The head's own worker, then each member's local forward — null while a member's forward is not open (D3).</summary>
     private IReadOnlyList<string>? Endpoints(ShardGroupSpec spec, IReadOnlyDictionary<string, string> doors)
     {
-        var list = new List<string> { $"127.0.0.1:{options.Port}" };
+        var own = $"127.0.0.1:{options.Port}";
+        var list = new List<string>();
+
+        if (spec.HomeLayers <= 0)
+        {
+            list.Add(own);
+        }
 
         foreach (var member in spec.Members)
         {
@@ -499,7 +514,42 @@ public sealed class ShardGroupHost : IHostedService, IAsyncDisposable
             list.Add(door);
         }
 
+        // Phase 181 D1: the head's own worker last — the device llama.cpp gives the last layers and the output.
+        if (spec.HomeLayers > 0)
+        {
+            list.Add(own);
+        }
+
         return list;
+    }
+
+    /// <summary>Phase 181 D1: the split of a group whose ends stay home, from the model's block count — or why it cannot be kept.</summary>
+    internal static (HomeEndsSplit? Split, string? Problem) HomeSplit(ShardGroupSpec spec, int? layers)
+    {
+        if (spec.HomeLayers <= 0)
+        {
+            return (null, null);
+        }
+
+        if (layers is not { } n)
+        {
+            return (null, $"cannot keep the ends of {spec.Model} home: its header names no layer count");
+        }
+
+        var split = ShardLayers.HomeEnds(n, spec.HomeLayers, spec.Members.Select(m => m.Weight).ToArray());
+        return split is null
+            ? (null, $"cannot keep {spec.HomeLayers} layers at each end of {spec.Model} home: it has {n} layers, and every member needs one of the middle")
+            : (split, null);
+    }
+
+    /// <summary>The block count in a GGUF header, or null.</summary>
+    internal static async Task<int?> BlockCountAsync(Stream file)
+    {
+        var header = await GgufHeader.ReadAsync(file);
+        var blocks = header.Values.FirstOrDefault(v => v.Key.EndsWith(".block_count", StringComparison.Ordinal)).Value;
+        return blocks is not null && int.TryParse(Convert.ToString(blocks, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out var layers)
+            ? layers
+            : null;
     }
 
     private string Waiting(ShardGroupSpec spec)
@@ -516,7 +566,26 @@ public sealed class ShardGroupHost : IHostedService, IAsyncDisposable
         var exe = executable();
         problem ??= exe is null ? "no llama-server found: set Node:Shards:HeadExecutable, or put llama-server beside the worker" : null;
         var (draftPath, draftNote) = DraftFile(modelsDir, spec);
-        var args = path is null ? [] : Arguments(spec, path, endpoints, port, options.Threads, draftPath);
+        HomeEndsSplit? home = null;
+
+        if (path is not null && problem is null && spec.HomeLayers > 0)
+        {
+            int? blocks = null;
+
+            try
+            {
+                using var file = File.OpenRead(path);
+                blocks = BlockCountAsync(file).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or EndOfStreamException or UnauthorizedAccessException)
+            {
+            }
+
+            (home, var homeProblem) = HomeSplit(spec, blocks);
+            problem ??= homeProblem;
+        }
+
+        var args = path is null || problem is not null ? [] : Arguments(spec, path, endpoints, port, options.Threads, draftPath, home);
 
         var process = new EngineProcess(
             "group:" + spec.Name,
@@ -568,12 +637,21 @@ public sealed class ShardGroupHost : IHostedService, IAsyncDisposable
         try
         {
             await using var file = File.OpenRead(path);
-            var header = await GgufHeader.ReadAsync(file);
-            var blocks = header.Values.FirstOrDefault(v => v.Key.EndsWith(".block_count", StringComparison.Ordinal)).Value;
 
-            if (blocks is null || !int.TryParse(Convert.ToString(blocks, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out var layers))
+            if (await BlockCountAsync(file) is not { } layers)
             {
                 return null;
+            }
+
+            var bytes = file.Length;
+
+            if (HomeSplit(spec, layers).Split is { } home)
+            {
+                // Phase 181: the head twice — its CPU's first layers, then its own worker's last ones and the output — the members between.
+                return new[] { new ShardGroupLayers(HeadName, 0, home.Ends, false) }
+                    .Concat(home.Members.Select((m, i) => new ShardGroupLayers(spec.Members[i].Name, m.First, m.Count, false, bytes / layers * m.Count / (1024 * 1024))))
+                    .Append(new ShardGroupLayers(HeadName, home.LastFirst, home.Ends, true))
+                    .ToArray();
             }
 
             var names = new[] { HeadName }.Concat(spec.Members.Select(m => m.Name)).ToArray();
@@ -581,7 +659,6 @@ public sealed class ShardGroupHost : IHostedService, IAsyncDisposable
 
             // 142 D2: a member's share of the file, by its layers — what the head will have sent it when the load is done.
             // The head's own worker is beside it, not behind a tunnel: nothing to expect or count there.
-            var bytes = file.Length;
             return split.Select((s, i) => new ShardGroupLayers(names[i], s.First, s.Count, s.Output,
                 i == 0 || layers <= 0 ? null : bytes / layers * s.Count / (1024 * 1024))).ToArray();
         }

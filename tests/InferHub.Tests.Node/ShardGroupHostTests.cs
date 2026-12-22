@@ -47,6 +47,36 @@ public sealed class ShardGroupHostTests : IDisposable
     }
 
     [Fact]
+    public void WithTheEndsAtHomeTheMembersComeFirstTheHeadsWorkerLastAndTheFirstLayersStayOnItsCpu()
+    {
+        // Phase 181 D1: 32 layers, two at each end — the members get the middle 28 by weight, the head's worker 2 + the output.
+        var spec = Spec() with { HomeLayers = 2 };
+        var (home, problem) = ShardGroupHost.HomeSplit(spec, 32);
+        Assert.Null(problem);
+
+        var args = ShardGroupHost.Arguments(spec, "/models/llama31-8b.gguf", ["127.0.0.1:41001", "127.0.0.1:41002", "127.0.0.1:50052"], 18090, 4, home: home);
+
+        string After(string flag) => args[args.ToList().IndexOf(flag) + 1];
+
+        Assert.Equal("127.0.0.1:41001,127.0.0.1:41002,127.0.0.1:50052", After("--rpc"));
+        Assert.Equal("RPC0,RPC1,RPC2", After("--device"));
+        Assert.Equal("31", After("-ngl"));
+        Assert.Equal("10,18,3", After("--tensor-split"));
+        Assert.Contains("--no-op-offload", args);
+    }
+
+    [Fact]
+    public void EndsThatCannotStayHomeAreSaidNotRunAnotherWay()
+    {
+        var spec = Spec() with { HomeLayers = 16 };
+        Assert.Equal((null, "cannot keep 16 layers at each end of llama31-8b.gguf home: it has 32 layers, and every member needs one of the middle"),
+            ShardGroupHost.HomeSplit(spec, 32));
+        Assert.Equal((null, "cannot keep the ends of llama31-8b.gguf home: its header names no layer count"), ShardGroupHost.HomeSplit(spec, null));
+        Assert.Equal((null, null), ShardGroupHost.HomeSplit(Spec(), 32));
+        Assert.DoesNotContain("--no-op-offload", ShardGroupHost.Arguments(Spec(), "/m.gguf", ["127.0.0.1:50052"], 18090, null));
+    }
+
+    [Fact]
     public void AGroupWithoutADraftIsToldNothingAboutOne()
     {
         var args = ShardGroupHost.Arguments(Spec(), "/models/llama31-8b.gguf", ["127.0.0.1:50052"], 18090, 4);

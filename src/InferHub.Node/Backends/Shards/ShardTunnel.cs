@@ -38,6 +38,9 @@ public sealed class ShardTunnel : IHostedService, IAsyncDisposable
     private readonly SemaphoreSlim measureNow = new(0, 1);
     private IReadOnlyList<ShardPeer> peers = [];
     private HashSet<string> allowed = new(StringComparer.OrdinalIgnoreCase);
+
+    // Phase 181 D3: peers that may measure the round trip here and never reach this node's worker.
+    private HashSet<string> noWorker = new(StringComparer.OrdinalIgnoreCase);
     private TcpListener? listener;
     private CancellationTokenSource? life;
     private Task? accepting;
@@ -266,6 +269,7 @@ public sealed class ShardTunnel : IHostedService, IAsyncDisposable
         {
             peers = list.Peers;
             allowed = list.Peers.Select(p => p.Thumbprint).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            noWorker = list.Peers.Where(p => p.NoWorker).Select(p => p.Thumbprint).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var gone in forwards.Keys.Where(id => list.Peers.All(p => !string.Equals(p.NodeId, id, StringComparison.OrdinalIgnoreCase))).ToArray())
             {
@@ -383,6 +387,12 @@ public sealed class ShardTunnel : IHostedService, IAsyncDisposable
                 }
             }
 
+            if (mode[0] == ShardTunnelWire.Rpc && MayUseWorker(peer!) is false)
+            {
+                logger.LogInformation("Shard tunnel: {Thumbprint}… may not reach this node's worker (it heads a group whose ends stay home)", peer![..12]);
+                return;
+            }
+
             if (mode[0] == ShardTunnelWire.Rpc)
             {
                 using var worker = new TcpClient { NoDelay = true };
@@ -397,6 +407,15 @@ public sealed class ShardTunnel : IHostedService, IAsyncDisposable
         {
             inbound.TryRemove(connection, out var _);
             connection.Close();
+        }
+    }
+
+    /// <summary>Phase 181 D3: whether a listed peer may reach the worker behind this tunnel, or only ping it.</summary>
+    private bool MayUseWorker(string thumb)
+    {
+        lock (sync)
+        {
+            return !noWorker.Contains(thumb);
         }
     }
 

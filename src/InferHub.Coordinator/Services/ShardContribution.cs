@@ -136,7 +136,7 @@ public sealed class ShardContribution : BackgroundService
         }
 
         var nodes = registry.Snapshot(time.GetUtcNow());
-        var layers = group.Layers!;
+        var layers = ByWorker(group.Layers!);
         var total = layers.Sum(l => Math.Max(0, l.Count));
 
         lock (gate)
@@ -166,7 +166,7 @@ public sealed class ShardContribution : BackgroundService
         }
 
         var nodes = registry.Snapshot(time.GetUtcNow());
-        var layers = group.Layers!;
+        var layers = ByWorker(group.Layers!);
         var total = layers.Sum(l => Math.Max(0, l.Count));
 
         lock (gate)
@@ -174,6 +174,13 @@ public sealed class ShardContribution : BackgroundService
             return layers.Select(l => (Resolve(l.Name, nodes), total > 0 ? (decimal)Math.Max(0, l.Count) / total : 1m / layers.Count)).ToArray();
         }
     }
+
+    /// <summary>Phase 181: a head whose ends stay home is listed twice — its CPU's first layers and its worker's last ones — and is one
+    /// worker for a share: its rows are added up, in the order they first appear.</summary>
+    private static IReadOnlyList<ShardGroupLayers> ByWorker(IReadOnlyList<ShardGroupLayers> layers) =>
+        layers.GroupBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.Count() == 1 ? g.First() : g.First() with { Count = g.Sum(l => Math.Max(0, l.Count)), Output = g.Any(l => l.Output) })
+            .ToArray();
 
     /// <summary>For <c>GET /api/admin/shards/contribution</c>: every node that offers or has given, most given first.</summary>
     public ContributionReport Report()
