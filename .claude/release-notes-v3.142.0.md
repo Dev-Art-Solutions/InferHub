@@ -60,9 +60,14 @@ From source (`home-lab.sh`, three nodes in Docker on one PC, Qwen2.5-0.5B): the 
 node, its tunnel to the head answered an RPC hello with 0 bytes and the head logged the refusal. With the head on 3.141 the group was refused
 with the reason.
 
+The same lab passed on the published images (`inferhub-coordinator:3.142.0`, `inferhub-node:3.142.0`, revision `0848c5d`, with the lab's
+llama.cpp beside the node): the same layers, the same command line, the 403, the answer and the same text twice, the head's worker closed to
+the community node.
+
 The lab's llama.cpp is now b11417 from llama.cpp's own Ubuntu release: b12182 no longer builds from source (its build fetches UI files from a
 host that refuses).
 
+CI: green (one `McpProtocolTests` heartbeat timing test failed on the first run and passed when re-run; it does not touch this phase).
 The test suite here: Shared 649, Coordinator 1 377 (59 skipped), Mesh 667 (3 skipped), Desktop 36, Node 848 and the two `ChatGptBackendTests`
 that fail on this machine on `main` too.
 
