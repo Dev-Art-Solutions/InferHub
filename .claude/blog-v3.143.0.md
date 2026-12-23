@@ -1,3 +1,5 @@
+id: 6b2b1d7587ea5237b2c79c0c
+url: https://blog.devart.solutions/blog/inferhub-3-143-signed-statements
 slug: inferhub-3-143-signed-statements
 title: InferHub 3.143: one signed line per day that anyone can hold the coordinator to
 excerpt: The points book now publishes a signed statement at the end of every period, and every account can prove its own line against it. Then the whole community track ran again on the published images.
