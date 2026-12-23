@@ -256,6 +256,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 179 | [Scattered work](#scattered-work-v3140) — `X-InferHub-Scatter`: a batch, or a long document, is split between machines of different owners so that no account gets more than the share you allow, and the answer is put together on the coordinator (done) | `v3.140.0` |
 | 180 | [Names stay home](#names-stay-home-v3141) — `X-InferHub-Names: keep`: names, addresses and numbers become placeholders before a request goes to a machine of another owner, and come back in the answer; found by your own word list, by patterns, and by a model on your own machine (done) | `v3.141.0` |
 | 181 | [Ends at home: your own machine keeps the text](#ends-at-home-your-own-machine-keeps-the-text-v3142) — `ShardGroups:<name>:HomeLayers`: a community group's first and last layers and the output run on your own node; we attacked the middle and every token came back, so it is capacity, not privacy (done) | `v3.142.0` |
+| 182 | [Signed statements: one line per period, a proof per account](#signed-statements-one-line-per-period-a-proof-per-account-v3143) — `Community:Statements`: when a period ends the coordinator signs its whole book — the last entry, its hash and a tree over every balance — and each account proves its own line; `POST /api/admin/community/withdraw` writes a payout back; 175–181 checked again on the published images (done) | `v3.143.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -1910,6 +1911,50 @@ What becomes a placeholder:
 | `FinderModel` | — | A model on your own nodes that finds people, organisations and places. |
 | `FinderSeconds` | `60` | How long the finder may take before the request is refused. |
 | `FinderMaxChars` | `32000` | The longest text the finder reads; a longer request with `keep` is refused (`413`). |
+
+### Signed statements: one line per period, a proof per account (v3.143+)
+
+The book's hashes prove its order to whoever holds the file. With `Community:Statements` the coordinator also **publishes** what it
+holds: when a period ends it signs one statement of the whole book, the same for everybody, and each account can prove its own line
+against it. This is what a payout program — or later a contract — needs, and nothing here talks to a chain or a wallet.
+
+```jsonc
+"Community": { "Enabled": true, "Statements": { "Enabled": true, "PeriodHours": 24 } }
+```
+
+```http
+GET  /api/community/statements                       (any client key)
+→ { "coordinator": "3f9a…", "statements": [ { "number": 1, "start": "2026-12-22T00:00:00+00:00", "end": "2026-12-23T00:00:00+00:00",
+      "seq": 412, "bookHash": "9c1e…", "root": "51d0…", "accounts": 7, "issued": 50000000, "withdrawn": 0, "key": "MFkw…", "signature": "…" } ] }
+
+GET  /api/community/statements/1/proof   X-InferHub-Points: ihp1.…        (the account's own line)
+→ { "statement": { … }, "leaf": { "account": "ih1…", "microPoints": 1250000, "withdrawn": 0 }, "proof": [ { "hash": "…", "left": true }, … ] }
+
+GET  /api/admin/community/statements/1/proof?account=ih1…                 (any line, for the program that pays)
+POST /api/admin/community/withdraw    { "account": "ih1…", "points": 1.25 }
+→ { "entry": { "seq": 413, "type": "withdraw", "from": "ih1…", "to": "settled", … }, "available": 0 }
+```
+
+- **A statement covers everything written before its end**: the last entry's number and hash (which fixes every entry before it), and the
+  root of a tree over every account — what it has and all it has withdrawn. It is signed with the key that signs receipts; its fingerprint
+  is the `coordinator` above.
+- **One per period, written once, when the period is over.** Periods start at whole multiples of `PeriodHours` since 1970 (UTC), so 24 is
+  a calendar day. A hub that was down signs one statement over the gap. Statements are kept in `statements.jsonl` beside the book; on start
+  each is checked against the book, and a book that no longer says what was signed (an older copy put back) stops the start.
+- **Your own line needs your key**: the token a node makes (`POST /api/control/community/token`), whether or not this coordinator charges.
+- **A withdrawal is the operator's**: it moves points to an account called `settled`, never more than is available (held points are not),
+  and its entry number is what the payout program records. The account's owner asking to be paid, and where to, is the program's business.
+- **Check it without us**: `deploy/community/verify_statement.py` checks the signatures, the chain of statements, a proof, and a whole
+  `points.jsonl` against its statements, in Python.
+
+**Know what it does not do:** a statement proves what was signed, not that the work was fair or that every earning was written; it is
+published to whoever asks this coordinator, so two owners must compare what they were given (one hash each) to catch two books. Points
+are still not money.
+
+| `Community:Statements:` | Default | |
+|---|---|---|
+| `Enabled` | `false` | Needs `Community:Enabled` and `Persistence=file`. |
+| `PeriodHours` | `24` | 1–744. |
 
 ### A long answer as a job you can follow (v3.103+)
 

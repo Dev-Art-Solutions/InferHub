@@ -53,6 +53,8 @@ public static class CommunityEndpoints
                 // Phase 178: whether answers are checked, what waits for a check, the counts, and who lost their turn and why.
                 checking = Checking(book, options, services.GetService<CommunityChecks>()),
                 head = new { seq, hash },
+                // Phase 182: the last statement signed, and how long a period is.
+                statements = Statements(book, options),
                 // What a node's owner compares with the key their receipts name.
                 receiptKey = book.PublicKey is { } key ? PointsReceipt.Fingerprint(key) : null,
                 door,
@@ -98,6 +100,36 @@ public static class CommunityEndpoints
                     : Results.Ok(new { agrees = true, problem = (string?)null })
                 : Results.NotFound(new { error = "this coordinator keeps no points in a file, so it signs no receipts" }));
 
+        // Phase 182 D3: what the operator paid out of an account — the settlement program's half, written back once the payout is done.
+        group.MapPost("/community/withdraw", (GrantRequest request, IServiceProvider services) =>
+        {
+            if (services.GetService<PointsBook>() is not { Enabled: true } book)
+            {
+                return Results.NotFound(new { error = "this coordinator keeps no points (Community:Enabled=false)" });
+            }
+
+            if (AccountId.Normalize(request.Account) is not { } account)
+            {
+                return Results.BadRequest(new { error = $"'{request.Account}' is not a community account (ih1…, 42 characters)" });
+            }
+
+            if (request.Points is not > 0 || request.Points > 1_000_000_000m || decimal.Floor(request.Points.Value * PointsChain.MicroPerPoint) <= 0)
+            {
+                return Results.BadRequest(new { error = "points must be more than 0 and at most 1000000000" });
+            }
+
+            var entry = book.Withdraw(account, (long)decimal.Floor(request.Points.Value * PointsChain.MicroPerPoint), out var available);
+            return entry is null
+                ? Results.Conflict(new { error = $"the account has {Points(available)} points available; a withdrawal takes no more", available = Points(available) })
+                : Results.Ok(new { entry, available = Points(available) });
+        });
+
+        // Phase 182 D2: any account's line, for the settlement program that pays it.
+        group.MapGet("/community/statements/{number:long}/proof", (long number, string? account, IServiceProvider services) =>
+            AccountId.Normalize(account) is { } id || IsBookAccount(account, out id)
+                ? Proof(services, number, id)
+                : Results.BadRequest(new { error = $"'{account}' is not a community account (ih1…, 42 characters)" }));
+
         // Phase 177 D3: the one way points appear. An entry from issuance, written at once and answered with its hash.
         group.MapPost("/community/grant", (GrantRequest request, IServiceProvider services) =>
         {
@@ -140,6 +172,8 @@ public static class CommunityEndpoints
                 spending = book is { Spending: true },
                 coordinator = book?.Fingerprint,
                 tokenMaxDays = options.Spending.TokenMaxDays,
+                // Phase 182: whether this coordinator signs statements, and the last one it signed.
+                statements = new { enabled = book?.Statements is not null, periodHours = options.Statements.PeriodHours, latest = book?.Statements?.Latest },
                 // Phase 179: what a scattered batch or document gets when its sender names no share.
                 scatter = new { maxShare = options.Scatter.MaxShare, partChars = options.Scatter.PartChars, maxDocumentChars = options.Scatter.MaxDocumentChars },
                 // Phase 180: what X-InferHub-Names finds here — the patterns, and whether names are looked for at home (never by which model).
@@ -154,6 +188,32 @@ public static class CommunityEndpoints
         });
 
         app.MapPost("/api/community/scatter", DocumentScatter.HandleAsync);
+
+        // Phase 182 D1: the statements as they were signed, to anybody with a client key — one line per period, the same for everybody.
+        app.MapGet("/api/community/statements", (IServiceProvider services, long? after, int? limit) =>
+            services.GetService<PointsBook>() is { Statements: { } statements } book
+                ? Results.Ok(new { coordinator = book.Fingerprint, statements = statements.After(after ?? 0, limit ?? 100) })
+                : Results.NotFound(new { error = NoStatements }));
+
+        // Phase 182 D2: an account's own line, to the holder of its key — proved by a token, whether or not this coordinator charges.
+        app.MapGet("/api/community/statements/{number:long}/proof", (long number, HttpContext http, IServiceProvider services) =>
+        {
+            if (services.GetService<PointsBook>() is not { Statements: not null } book)
+            {
+                return Results.NotFound(new { error = NoStatements });
+            }
+
+            var header = http.Request.Headers[CommunityConsent.PointsHeader].ToString();
+            var token = PointsToken.Read(header, out var problem);
+            var refusal = string.IsNullOrWhiteSpace(header)
+                ? $"send a token made with the account's key in {CommunityConsent.PointsHeader} (a node makes one: POST /api/control/community/token)"
+                : token is null ? problem
+                : token.Problem(book.Fingerprint!, services.GetService<TimeProvider>()?.GetUtcNow() ?? DateTimeOffset.UtcNow, TimeSpan.FromDays(book.SpendingTokenMaxDays));
+
+            return refusal is not null
+                ? Results.Json(new { error = $"{CommunityConsent.PointsHeader} is not accepted: {refusal}" }, statusCode: StatusCodes.Status401Unauthorized)
+                : Proof(services, number, token!.Account);
+        });
 
         // Phase 180 D5: a text as a machine of another owner would be sent it, with the sender's words, the patterns and the finder.
         app.MapPost("/api/community/names", async (NamesPreview request, HttpContext http, INodeRegistry registry, IDispatcher dispatcher, NameKeeper keeper, CancellationToken token) =>
@@ -208,6 +268,34 @@ public static class CommunityEndpoints
     }
 
     public sealed record GrantRequest(string? Account, decimal? Points);
+
+    private const string NoStatements = "this coordinator signs no statements (Community:Statements:Enabled=false, or the book is not kept in a file)";
+
+    private static object? Statements(PointsBook book, CommunityOptions options) => book.Statements is { } statements
+        ? new { enabled = true, periodHours = options.Statements.PeriodHours, latest = statements.Latest }
+        : new { enabled = false, periodHours = options.Statements.PeriodHours, latest = (PointsStatement?)null };
+
+    /// <summary>The book's own accounts — issuance, clearing, settled — have lines too, and the settlement program may ask for them.</summary>
+    private static bool IsBookAccount(string? value, out string account)
+    {
+        account = value?.Trim().ToLowerInvariant() ?? "";
+        return account is AccountId.Issuance or AccountId.Clearing or AccountId.Settled;
+    }
+
+    private static IResult Proof(IServiceProvider services, long number, string account)
+    {
+        if (services.GetService<PointsBook>() is not { Statements: not null } book)
+        {
+            return Results.NotFound(new { error = NoStatements });
+        }
+
+        var proof = book.StatementProof(number, account, out var unknown);
+        return proof is not null
+            ? Results.Ok(new { statement = proof.Statement, leaf = proof.Leaf, proof = proof.Proof })
+            : unknown
+                ? Results.NotFound(new { error = $"statement {number} has no line for {account}: the book had not named it by then" })
+                : Results.NotFound(new { error = $"there is no statement {number}" });
+    }
 
     public sealed record NamesPreview(string? Text);
 

@@ -21,6 +21,9 @@ public static class AccountId
     /// </summary>
     public const string Clearing = "clearing";
 
+    /// <summary>Phase 182 D3: where points paid out of the book go. What it holds is everything ever withdrawn; nothing leaves it.</summary>
+    public const string Settled = "settled";
+
     private const string Alphabet = "abcdefghijklmnopqrstuvwxyz234567";
     private const int BodyBytes = 20;
     private const int CheckBytes = 4;

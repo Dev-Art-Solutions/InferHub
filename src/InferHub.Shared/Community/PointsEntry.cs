@@ -28,6 +28,9 @@ public sealed record PointsEntry(
 
     /// <summary>Phase 177 D4: what an account paid in a window, to <see cref="AccountId.Clearing"/>; it says how much, not for what.</summary>
     public const string Spend = "spend";
+
+    /// <summary>Phase 182 D3: what the operator paid out of an account, to <see cref="AccountId.Settled"/>; written at once, by the admin API.</summary>
+    public const string Withdraw = "withdraw";
 }
 
 /// <summary>

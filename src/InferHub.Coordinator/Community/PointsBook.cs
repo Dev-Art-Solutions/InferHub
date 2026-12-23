@@ -51,6 +51,7 @@ public sealed class PointsBook : BackgroundService
     private readonly Dictionary<string, Bench> benched = new(StringComparer.Ordinal);
     private readonly string? path;
     private readonly ECDsa? key;
+    private readonly PointsStatements? statements;
     private FileStream? file;
     private long seq;
     private string head = PointsChain.Genesis;
@@ -88,10 +89,18 @@ public sealed class PointsBook : BackgroundService
                 {
                     logger.LogWarning("Made the key that signs receipts, beside the book {Path}. Keep both: with another key every node that holds a receipt will say so", path);
                 }
+
+                // Phase 182 D1: the statements are checked against the book before anything is served, as the book itself is.
+                if (this.options.Statements.Enabled)
+                {
+                    statements = new PointsStatements(Path.GetDirectoryName(path)!, key, this.options.Statements.PeriodHours, logger);
+                    statements.Load(ReadFile(path));
+                }
             }
             catch
             {
                 file.Dispose();
+                key?.Dispose();
                 throw;
             }
         }
@@ -101,6 +110,9 @@ public sealed class PointsBook : BackgroundService
     public string? PublicKey { get; }
 
     public bool Enabled => options.Enabled;
+
+    /// <summary>Phase 182: the signed statements, or null when they are not kept.</summary>
+    public PointsStatements? Statements => statements;
 
     public int SpendingTokenMaxDays => options.Spending.TokenMaxDays;
 
@@ -328,6 +340,57 @@ public sealed class PointsBook : BackgroundService
             return entry;
         }
     }
+    /// <summary>
+    /// Phase 182 D3: points paid out of an account, to <see cref="AccountId.Settled"/>, written at once. Never more than the account has
+    /// available — what it holds for requests on their way, or spent and not yet written, is not its to take. Null when it has less;
+    /// <paramref name="available"/> says how much it has.
+    /// </summary>
+    public PointsEntry? Withdraw(string account, long microPoints, out long available)
+    {
+        if (!Enabled || microPoints <= 0)
+        {
+            throw new InvalidOperationException("a withdrawal needs Community:Enabled and a positive amount");
+        }
+
+        lock (gate)
+        {
+            available = AvailableOf(account);
+
+            if (microPoints > available)
+            {
+                return null;
+            }
+
+            var entry = PointsChain.Seal(seq + 1, time.GetUtcNow(), PointsEntry.Withdraw, account, AccountId.Settled, microPoints, null, head);
+            Append(entry);
+            Apply(entry);
+            available -= microPoints;
+            return entry;
+        }
+    }
+
+    /// <summary>Phase 182 D1: signs the statement of every period that is over and has none. Called with every write.</summary>
+    public PointsStatement? CloseStatements()
+    {
+        if (statements is null || path is null)
+        {
+            return null;
+        }
+
+        lock (gate)
+        {
+            var last = seq;
+            return statements.CloseDue(time.GetUtcNow(), ReadFile(path).TakeWhile(e => e.Seq <= last));
+        }
+    }
+
+    /// <summary>Phase 182 D2: an account's line in a statement and its way to the root, read from this book.</summary>
+    public StatementProof? StatementProof(long number, string account, out bool unknownAccount)
+    {
+        unknownAccount = false;
+        return statements is null || path is null ? null : statements.Proof(number, account, () => ReadFile(path), out unknownAccount);
+    }
+
     /// <summary>Writes the window: one entry per account, model and kind, in an order that does not say who answered first.</summary>
     public void Write()
     {
@@ -422,7 +485,7 @@ public sealed class PointsBook : BackgroundService
             return balances.Keys.Concat(pending.Keys.Select(k => k.Account)).Concat(spent.Keys).Concat(holds.Values.Select(h => h.Account))
                 .Concat(waiting.Select(w => w.Account))
                 .Distinct(StringComparer.Ordinal)
-                .Where(a => a is not AccountId.Issuance and not AccountId.Clearing)
+                .Where(a => a is not AccountId.Issuance and not AccountId.Clearing and not AccountId.Settled)
                 .Select(BalanceLocked)
                 .OrderByDescending(b => b.MicroPoints + b.PendingMicroPoints).ThenBy(b => b.Account, StringComparer.Ordinal)
                 .ToArray();
@@ -501,6 +564,15 @@ public sealed class PointsBook : BackgroundService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.LogError(ex, "Could not write earned points to the book; they stay pending and are tried again");
+        }
+
+        try
+        {
+            CloseStatements();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogError(ex, "Could not write a statement beside the book; the period is signed at the next write");
         }
     }
 

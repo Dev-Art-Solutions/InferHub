@@ -34,6 +34,8 @@ public sealed class CommunityOptions
 
     public CommunityNamesOptions Names { get; set; } = new();
 
+    public CommunityStatementsOptions Statements { get; set; } = new();
+
     public bool Persists => string.Equals(Persistence?.Trim(), PersistenceFile, StringComparison.OrdinalIgnoreCase);
 }
 
@@ -157,6 +159,18 @@ public sealed class CommunityNamesOptions
     public int FinderMaxChars { get; set; } = 32_000;
 }
 
+/// <summary>
+/// Phase 182: a signed statement of the whole book at the end of every period, beside it in <c>statements.jsonl</c>, and a proof per
+/// account against it. Off: nothing is written. On: needs the book in a file, whose receipt key signs the statements.
+/// </summary>
+public sealed class CommunityStatementsOptions
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>How long a period is. Periods start at whole multiples of it since 1970 (UTC), so 24 is a calendar day.</summary>
+    public int PeriodHours { get; set; } = 24;
+}
+
 /// <summary>Phase 178 D2: a question for one model, and words of which an honest answer contains at least one.</summary>
 public sealed class CommunityKnownAnswer
 {
@@ -273,6 +287,11 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
             failures.Add("Community:Spending:Enabled needs Community:Enabled: without the book there are no points to spend.");
         }
 
+        if (options.Statements.Enabled && !options.Enabled)
+        {
+            failures.Add("Community:Statements:Enabled needs Community:Enabled: without the book there is nothing to state.");
+        }
+
         if (!options.Enabled)
         {
             return failures.Count > 0 ? ValidateOptionsResult.Fail(failures) : ValidateOptionsResult.Success;
@@ -306,6 +325,17 @@ public sealed class CommunityOptionsValidator(IConfiguration configuration) : IV
         if (options.Spending.Enabled && !options.Persists)
         {
             failures.Add("Community:Spending:Enabled needs Community:Persistence=file: granted points must outlive a restart, and a token names the coordinator by the key kept beside the book.");
+        }
+
+        // Phase 182: a statement is signed with the key kept beside the book, and a book in memory has neither.
+        if (options.Statements.Enabled && !options.Persists)
+        {
+            failures.Add("Community:Statements:Enabled needs Community:Persistence=file: a statement is signed with the key kept beside the book, and must outlive a restart.");
+        }
+
+        if (options.Statements.PeriodHours is < 1 or > 744)
+        {
+            failures.Add($"Community:Statements:PeriodHours must be from 1 to 744 (got {options.Statements.PeriodHours}).");
         }
 
         if (options.Spending.GeneratedTokensHeld is < 1 or > 1_000_000)

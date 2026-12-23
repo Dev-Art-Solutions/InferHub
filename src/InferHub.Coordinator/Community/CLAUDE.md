@@ -30,6 +30,8 @@ owners nobody here knows answer requests whose senders agreed to it, and earn po
 | `DocumentParts.cs`, `DocumentScatter.cs` | where a document is cut; `POST /api/community/scatter` |
 | `PointsBook.cs` (since 178) | what waits for its check (`Mature`), `Forfeit`, the bench |
 | `NameMap.cs`, `NameText.cs`, `CommunityNames.cs` | placeholders: what is found, where the text is in a body, a stream restored, the ask, the finder (180) |
+| `Shared/Community/PointsStatement.cs` | a statement, its leaf, the tree (`Root`, `Proof`, `Verify`), `PointsTally` — what a reader needs to check a line without a hub (182) |
+| `PointsStatements.cs` | `statements.jsonl`: closing a period, checking the file against the book, an account's proof; `deploy/community/verify_statement.py` reads the same |
 
 ## Decisions recorded here
 
@@ -284,3 +286,42 @@ needs (the sender leaves out `amount` and `number` through the operator, or does
 
 **Tests:** `CommunityNamesTests` (Coordinator: the map, the body, the stream, the dispatcher both ways, the middleware, the finder), and in
 `CommunityMeshTests` a real node's engine that receives placeholders and an answer that comes back with the values.
+
+### Phase 182 (the socket for a currency: a signed statement per period, a proof per account, payouts written back)
+
+`Community:Statements:Enabled` (off; needs `Persistence=file`), `PeriodHours` (24). Off, nothing is written. The track's roadmap promised
+it: "one hash fixes everything before it, so 182 publishes one line per period and a contract can check a payout against it".
+
+**D1 — One statement per period, signed with the receipt key, written once when the period is over (load-bearing).** `PointsBook.TryWrite`
+calls `CloseStatements` after each write, under the book's lock: from the last statement's end (or the period of the first entry) to the
+last whole period before now, so a hub that was down signs **one** statement over the gap and never one for a period still running. It covers
+the entries before the first one dated at or after its end — `Seq` and that entry's hash — and anybody recomputes it from the entries up to
+`Seq`. `statements.jsonl` beside the book; opening checks every statement against the book in one pass (signature, this key, numbered and
+joined with no gap, hash, root, count), and **a book that no longer says what was signed stops the start**, as 175 D4's does: an older copy
+put back loses points, and the published statements say so. Rejected: statements computed on demand (ECDSA is not deterministic here, so two
+readers would hold two signatures, and nothing would be "published"); one per non-empty period (a contract wants every period accounted for).
+
+**D2 — A tree over every account the book has named: balance and all it has withdrawn, in ordinal order.** A leaf is SHA-256 of a 0 byte and
+`inferhub-statement-leaf-v1` fields, a node SHA-256 of a 1 byte and its children, an odd last one goes up as it is: no leaf passes for a node.
+`issuance`, `clearing` and `settled` have lines too, so all leaves sum to zero and a reader holding them all can check it. Both numbers are in
+the leaf because a contract pays one of two ways: the balance, or everything withdrawn less what it already paid. Rejected: a list of balances
+in the statement (it would publish every account's balance); a tree over the period's movements only (a payout needs the standing).
+
+**D3 — A withdrawal is an entry to `settled`, written at once by the admin API, never more than is available.** `POST /api/admin/community/withdraw`
+— what is held or spent and not yet written is not the account's to take (177 D2). Its seq and hash are what the settlement program records
+against its payout. **The hub never talks to a chain, a wallet or the account's owner**: an owner's signed "pay me there" is the program's to
+check (175 D3 made it possible), and its reference is the program's to keep. Rejected: a reference field in the entry (a wallet address in a
+file anyone reads, and a change to what the hash covers).
+
+**D4 — Statements to any client, an account's own line to the holder of its key, any line to an admin.** `GET /api/community/statements` is the
+same for everybody — that is what lets two owners shown two books tell, by comparing one hash. `.../statements/{n}/proof` reads 177's token
+itself, **whether or not spending is on**, because it is how a key's holder proves the account (the middleware reads tokens only where the
+hub charges). An account the book had not named by then gets a `404`, not a proof of zero: the tree has no such line.
+`GET /api/admin/community/statements/{n}/proof?account=` serves the program that pays, the book's own accounts included.
+
+**What a statement does not prove:** that the work was fair, that every earning was written (175 D5 and 178 decide that), or that the hub
+showed everybody the same list — only that whoever was shown one can hold the hub to it. `deploy/community/verify_statement.py` checks
+signatures, the chain of statements, a proof, and a whole `points.jsonl` against its statements, in Python, with the vectors the C# tests use.
+
+**Tests:** `CommunityStatementTests` (Shared: the tree, the vectors, the leaves, the signature, `Gap`), `CommunityStatementsTests`
+(Coordinator: a period closed once, a gap, a restart, an older book and another key refused, a withdrawal, the routes over real Kestrel).
