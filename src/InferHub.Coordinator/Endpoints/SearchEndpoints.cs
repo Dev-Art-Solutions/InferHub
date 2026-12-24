@@ -22,7 +22,7 @@ public static class SearchEndpoints
 
     public static IEndpointRouteBuilder MapSearchEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/collections/{collection}/search", SearchAsync).RequireCollectionScope();
+        app.MapPost("/api/collections/{collection}/search", SearchAsync).RequireCollectionScope().AdmitsRetrieval();
 
         // Phase 165: what a client may search, in the shape a solo node's GET /api/collections has had since 38 — the
         // collections the caller's scope reaches (31), and the names a node owns (44), which the hub searches one hop away.

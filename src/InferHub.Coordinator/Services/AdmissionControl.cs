@@ -39,6 +39,15 @@ public sealed class AdmissionControl
         string? secondaryUnitKind = null)
         => TryAdmit(client, model, DateTimeOffset.UtcNow, unitKind, secondaryUnitKind);
 
+    /// <summary>
+    /// Phase 183 D1: the door for a request that makes the fleet embed on the caller's behalf — ingestion, the vector
+    /// routes' text, a search. Every limit but the allowlist: the model those routes embed with is checked where every hub
+    /// embed passes (174 D1), where the operator's defaults are exempt for every key (174 D2), and asking it here as well
+    /// would refuse a limited key the collections 31 gave it.
+    /// </summary>
+    public AdmissionDecision TryAdmitRetrieval(ResolvedClient client)
+        => TryAdmit(client, model: null, DateTimeOffset.UtcNow);
+
     /// <param name="secondaryUnitKind">
     /// The second unit this request will also be metered in, or null (phase 59, D3). A video is
     /// billed in megapixel-steps <em>and</em> in seconds; <c>ImageOutcome</c> has carried both since
@@ -47,7 +56,7 @@ public sealed class AdmissionControl
     /// </param>
     internal AdmissionDecision TryAdmit(
         ResolvedClient client,
-        string model,
+        string? model,
         DateTimeOffset now,
         string unitKind = UsageUnits.Tokens,
         string? secondaryUnitKind = null)
@@ -61,7 +70,8 @@ public sealed class AdmissionControl
 
         // Outside the allowlist is the same 404 as a model that does not exist — a client is
         // not told that a model exists but is not for them.
-        if (limits.AllowedModels is { Count: > 0 }
+        if (model is not null
+            && limits.AllowedModels is { Count: > 0 }
             && !limits.AllowedModels.Any(allowed =>
                 string.Equals(allowed?.Trim(), model, StringComparison.OrdinalIgnoreCase)))
         {

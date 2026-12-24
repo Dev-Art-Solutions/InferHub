@@ -58,7 +58,7 @@ public static class VectorEndpoints
             {
                 return Error(StatusCodes.Status400BadRequest, ex.Message);
             }
-        });
+        }).AdmitsRetrieval();
 
         group.MapPost("/query", async (
             string collection,
@@ -96,7 +96,7 @@ public static class VectorEndpoints
             {
                 return Error(StatusCodes.Status400BadRequest, ex.Message);
             }
-        });
+        }).AdmitsRetrieval();
 
         // Convenience RAG read: text → embed → search → matched payloads. Same body shape as
         // /query (vector OR text + optional model + k), but the response is just the matches.
@@ -136,7 +136,7 @@ public static class VectorEndpoints
             {
                 return Error(StatusCodes.Status400BadRequest, ex.Message);
             }
-        });
+        }).AdmitsRetrieval();
 
         group.MapGet("/{id}", async (
             string collection,

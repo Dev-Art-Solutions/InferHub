@@ -6236,6 +6236,22 @@ beyond its list. **The operator's own choices answer every key:** `VectorStore:D
 fills the collections it was given. A collection a node owns embeds on that node; the hub asks the list before sending it
 anything. Clients with no `AllowedModels` see no change.
 
+**Ingestion, the vector routes and search take the limits too (v3.144+).** Until v3.144 the embeddings these routes make
+were counted against a client's `TokensPerDay` and refused nothing: a client whose budget was spent could go on filling a
+collection. Now each request below is checked against `MaxConcurrent`, `RequestsPerMinute`, `TokensPerMinute` and
+`TokensPerDay` once, before anything is embedded, with the same `429` / `402` and `Retry-After` as a chat:
+
+| Route | Checked |
+|---|---|
+| `POST /api/collections/{collection}/documents` (a document ingest, hub- or node-owned) | always |
+| `POST /api/vector/{collection}/upsert`, `/query`, `/retrieve` | when the body carries `text`; a `vector` you computed yourself is a store operation and is not checked |
+| `POST /api/collections/{collection}/search`, `POST /api/retrieve/federated` | always |
+
+The body is `{"error": "...", "retryAfterSeconds": n}`, the shape these routes give every other refusal. Reading a
+collection (`GET` of its documents, chunks, records) is not checked. `AllowedModels` is not asked here a second time:
+the model is checked where it is embedded (above), and the operator's defaults still answer every key. The query a chat
+with inline retrieval embeds is still part of that chat, admitted once. Clients with no limits see no change.
+
 **Usage accounting.** Every completed request is metered per client and per model — requests,
 prompt tokens, completion tokens, and whether it was served by [cloud burst](#cloud-burst-v24)
 (the one that costs actual money). Embeddings and [document ingestion](#document-ingestion-v25)

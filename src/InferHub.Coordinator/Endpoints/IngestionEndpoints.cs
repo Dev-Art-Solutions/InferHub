@@ -28,7 +28,7 @@ public static class IngestionEndpoints
     {
         var group = app.MapGroup("/api/collections/{collection}/documents").RequireCollectionScope();
 
-        group.MapPost("/", IngestAsync).DisableAntiforgery();
+        group.MapPost("/", IngestAsync).DisableAntiforgery().AdmitsRetrieval();
         group.MapGet("/", ListAsync);
         group.MapGet("/{id}", GetAsync);
         group.MapGet("/{id}/chunks", ChunksAsync);

@@ -566,8 +566,8 @@ the door: the trail's model (125), the class (126), `AdmissionControl.TryAdmit`,
 every ending, which each caller words in its dialect — the three routes, a batch line (with the create call's `ClientContext`, 161 D1)
 and the MCP `embed` tool. The dispatcher is also what retrieval calls for a chat's query *inside* a request `InferenceCore` already
 admitted; admitting there would count that request twice, and with `MaxConcurrent: 1` it would refuse itself. **Considered and
-rejected: an "already admitted" mark on the flow** — a second thing to keep true on every path in. **Not admitted, named:** ingestion's
-chunk batches and `/api/vector`'s text upsert and query — scoped by collection (31), still open to any embedding model.
+rejected: an "already admitted" mark on the flow** — a second thing to keep true on every path in. **Not admitted here, named:** ingestion's
+chunk batches and `/api/vector`'s text upsert and query — since 183 admitted at their route (183 D1), not in this door.
 
 **D2 — the wait and the second node are the dispatcher's, so every embed gets them.** Every holder at its declared `MaxConcurrency` →
 `RequestQueue.WaitForCapacityAsync` (25 D5: `Queue:MaxWaitSeconds`, `MaxDepth`), then `EmbeddingUnavailableException` — a 503 +
@@ -723,9 +723,40 @@ held. A key limited to `["llama3"]` could make the fleet run all of them. Code: 
   unknown model (that answer is the node's); it tells nothing about what the fleet holds.
 
 **Not done, named:** a solo node (no keys with limits there); aliases on the retrieval routes (171: a collection's
-embedding model is not aliased); budgets and rate limits on ingestion and `/api/vector` — they are metered (the meter at the
-funnel) but not admitted.
+embedding model is not aliased). Budgets and rate limits on ingestion and `/api/vector` came in 183.
 
 Tests: `RetrievalAllowlistTests` (Coordinator — five routes outside the list give the bytes of a model nobody holds and send
 nothing, the same routes on the list embed, the default for a limited key, the rerank model dropped, a node-owned ingest,
 search and federated corpus refused before the owner is asked, the dispatcher's refusal and its two operator defaults).
+
+### Phase 183 (ingestion, the vector routes and search take the client's limits) — load-bearing
+
+Until v3.143 the five routes that make the fleet embed for a caller — a document ingest, `/api/vector/{c}/upsert|query|retrieve`
+with `text`, `/api/collections/{c}/search`, `/api/retrieve/federated` — were metered at the funnel (25 D3) and admitted by
+nothing: a key whose `TokensPerDay` was spent kept filling a collection, and `MaxConcurrent`/`RequestsPerMinute` did not exist
+there. 167 and 174 named it. Code: `Endpoints/RetrievalAdmission.cs`, `AdmissionControl.TryAdmitRetrieval`.
+
+- **D1, load-bearing — admitted at the route, by an endpoint filter the route opts into, and a test finds the route that did
+  not.** The dispatcher cannot do it: 167 D1 — it also embeds a chat's query inside a request already admitted, and would
+  count that request twice (`MaxConcurrent: 1` refusing itself). So the door is per route, which is what 174 D1 rejected for
+  the allowlist ("the eighth route would be the hole"); the hole is closed by `RetrievalAdmissionTests.EveryRouteThatWrites
+  OrSearchesACollectionTakesTheDoor`, which lists every POST under `/api/vector/{collection}/`, `/api/collections/{collection}/`
+  and `/api/retrieve` from the endpoint table and fails on one without the marker. A filter is in the route's own delegate,
+  so an MCP tool (165's sub-requests) passes it once. **Rejected: an "already admitted" mark on the flow**, 167 D1's reason.
+- **D2 — every limit but the allowlist, and only where the fleet works.** `TryAdmitRetrieval` is `TryAdmit` with no model:
+  budget, rate, tokens per minute, concurrency, held until the handler returns. The model is the dispatcher's to check, with
+  the operator's defaults exempt (174 D1/D2); asking the list here would refuse a limited key the collections 31 gave it. A
+  `vector` the caller computed is a store operation and is not admitted; neither is a read (`GET` documents, chunks, records).
+  A search in `keyword` mode is admitted though nothing is embedded — one rule per route rather than one per body.
+- **D3 — the refusal is in the route's own shape.** `{"error", "retryAfterSeconds"}` with `Retry-After`: these routes answer
+  every other failure that way (167's 503), and a client of `/api/vector` has never read an OpenAI or Ollama envelope. The
+  status and the sentence are `AdmissionControl`'s, so 25 D4 (402 before 429, UTC midnight) holds unchanged.
+
+**Not done, named:** a solo node (no client limits); the trail (125) and priority classes (126) for these routes — they are
+not chats; the 500 a search, a federated retrieval or a chat's retrieval gives for an allowed embedding model of the wrong
+dimension (the vector routes give 400) — found in 174, still open.
+
+Tests: `RetrievalAdmissionTests` (Coordinator — six routes over real Kestrel: a 429 with `Retry-After` that sends nothing, a
+402 after an embed metered by the real dispatcher, the slot given back, a caller's vector not admitted, a limited key on the
+operator's default, a node-owned ingest refused before the owner is asked, no limits as before, reads not admitted, and the
+route table guard).

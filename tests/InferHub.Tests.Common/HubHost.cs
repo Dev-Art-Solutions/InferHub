@@ -268,11 +268,15 @@ internal sealed class HubHost : IAsyncDisposable
         /// <summary>Canned answer for a <c>corpus-*</c> job, so the hub half can be tested without a node.</summary>
         public string? CorpusResponse { get; set; }
 
+        /// <summary>Phase 183: how many blocking jobs reached the fleet, so a refusal can be shown to have sent nothing.</summary>
+        public int Dispatches { get; private set; }
+
         public Task<InferenceResult> DispatchAsync(
             RoutableNode node,
             InferenceJob job,
             CancellationToken cancellationToken)
         {
+            Dispatches++;
             LastJobJson = job.RequestJson;
             LastJobKind = job.Kind;
             LastNodeId = node.NodeId;

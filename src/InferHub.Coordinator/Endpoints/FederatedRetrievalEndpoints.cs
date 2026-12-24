@@ -30,7 +30,7 @@ public static class FederatedRetrievalEndpoints
 
     public static IEndpointRouteBuilder MapFederatedRetrievalEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/retrieve/federated", SearchAsync);
+        app.MapPost("/api/retrieve/federated", SearchAsync).AdmitsRetrieval();
         return app;
     }
 
