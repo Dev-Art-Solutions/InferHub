@@ -47,9 +47,23 @@ a node over a CPU-only Ollama: a document ingested into `docs` (768) and another
 retrieval and chats in three dialects. 9/9. The same script against v3.144.0 built from its tag: 4/9 — the search, the federated
 retrieval and the three chats each answered `500` with an empty body.
 
+## Checked on the published images
+
+`inferhub-coordinator:3.145.0` and `inferhub-node:3.145.0`, both revision `664411a`, their `/app` pulled from GHCR and run
+natively (binaries, not the containers — the images' OS layers were not exercised), over the same CPU-only Ollama:
+
+- The published coordinator with a node from source, the same nine requests: 9/9.
+- The published node in solo mode, its corpus filled with `nomic-embed-text:latest` and asked with `all-minilm:22m`: the search
+  `400` with the code, the same search with `embeddingModel` naming nomic `200`, an OpenAI chat with retrieval `400`
+  `invalid_request_error`. 4/4.
+
+No Docker was used; the extracted binaries and the rig's data were deleted after the run.
+
 ## Not established
 
 - The collection's length is not remembered, so every retrieval reads it from the store.
+- A node-owned collection's refusal crossing a real connection was checked by the suites (the owner's executor and the hub's
+  mapping, each against the other's contract), not by a live hub with an owner.
 - Ingesting into a collection with a model of the wrong length was already a `400` on `local`; not re-checked on Qdrant or pgvector.
 - Found while building the rig, not changed: the hub finds a model's holders by its exact name, so a request for
   `nomic-embed-text` does not reach a node whose Ollama lists `nomic-embed-text:latest`.
