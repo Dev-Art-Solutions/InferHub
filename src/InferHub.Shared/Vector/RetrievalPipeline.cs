@@ -207,18 +207,32 @@ public sealed class RetrievalPipeline(
         };
     }
 
-    /// <summary>Embed the query on a node, or null (after HandleMissing) if no embedding node is up.</summary>
+    /// <summary>
+    /// Embed the query on a node, or null (after HandleMissing) if no embedding node is up. Phase 184: a vector that is not
+    /// the collection's length is refused here, before any store or replica is asked — a 400 whatever OnMissing says.
+    /// </summary>
     private async Task<float[]?> EmbedAsync(RetrievalRequest retrieval, string queryText, CancellationToken cancellationToken)
     {
+        float[] vector;
         try
         {
-            return await embeddings.EmbedSingleAsync(queryText, retrieval.Model, cancellationToken);
+            vector = await embeddings.EmbedSingleAsync(queryText, retrieval.Model, cancellationToken);
         }
         catch (NoEmbeddingNodeException ex)
         {
             HandleMissing(ex.Message);
             return null;
         }
+
+        var collection = await store.GetCollectionAsync(retrieval.Collection, cancellationToken)
+            ?? throw new KeyNotFoundException($"collection '{retrieval.Collection}' does not exist");
+        if (collection.Dimension != vector.Length)
+        {
+            throw RetrievalRefusedException.DimensionMismatch(
+                retrieval.Model ?? options.DefaultEmbeddingModel, vector.Length, retrieval.Collection, collection.Dimension);
+        }
+
+        return vector;
     }
 
     private async Task<IReadOnlyList<VectorMatch>?> VectorBranchAsync(
@@ -414,3 +428,26 @@ public sealed record RetrievalSource(
 public sealed record RetrievalOutcome(string RawJson, IReadOnlyList<RetrievalSource> Sources, bool WasAugmented);
 
 public sealed class RetrievalUnavailableException(string message) : InvalidOperationException(message);
+
+/// <summary>
+/// Phase 184: a retrieval this request can never get, whatever the fleet does — the query was embedded by a model whose
+/// vectors are not the collection's length. Unlike <see cref="RetrievalUnavailableException"/> it is the caller's to fix,
+/// so it is a 400 on every surface and <c>Retrieval:OnMissing</c> is not asked: passing the chat through would answer it
+/// without the context it named, and keep doing so on every request.
+/// </summary>
+public sealed class RetrievalRefusedException(string message, string code) : Exception(message)
+{
+    public const int Status = 400;
+
+    public const string DimensionMismatchCode = "embedding_dimension_mismatch";
+
+    /// <summary>The machine-readable reason, the <c>code</c> of an OpenAI-shaped error.</summary>
+    public string Code { get; } = code;
+
+    public static RetrievalRefusedException DimensionMismatch(string model, int vectorLength, string collection, int collectionDimension)
+        => new(
+            $"embedding model '{model}' gives vectors of {vectorLength} dimensions; collection '{collection}' holds vectors of " +
+            $"{collectionDimension}. Ask with the model the collection was filled with (embeddingModel on a search, " +
+            $"X-InferHub-Retrieve-Model on a chat)",
+            DimensionMismatchCode);
+}

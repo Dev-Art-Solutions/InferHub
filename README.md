@@ -6252,6 +6252,21 @@ collection (`GET` of its documents, chunks, records) is not checked. `AllowedMod
 the model is checked where it is embedded (above), and the operator's defaults still answer every key. The query a chat
 with inline retrieval embeds is still part of that chat, admitted once. Clients with no limits see no change.
 
+**A query of the wrong length is a `400` (v3.145+).** A collection holds vectors of one length — the length of the model
+that filled it. Asking it with a model of another length (most often `VectorStore:DefaultEmbeddingModel` and
+`Ingestion:EmbeddingModel` naming different models) used to answer `500` on a search, a federated retrieval and a chat with
+`X-InferHub-Retrieve`. Now it is a `400` that names the model, both lengths and the collection, on the hub and a solo node:
+
+| Where | Answer |
+|---|---|
+| `POST /api/collections/{collection}/search` | `400` `{"error": "...", "code": "embedding_dimension_mismatch"}` |
+| `POST /api/retrieve/federated` | `200`; that collection's source is `"status": "refused"` with an `"error"`, the others answer |
+| a chat or generate with `X-InferHub-Retrieve`, in every dialect | `400` in the dialect's envelope (`invalid_request_error`, `code: embedding_dimension_mismatch` on OpenAI's); the chat is not sent |
+
+`Retrieval:OnMissing=passthrough` does not change it: that setting is for retrieval that cannot happen now (no embedding
+node, no collection), not for one that never can with this model. Fix it by asking with the model the collection was
+filled with — `embeddingModel` on a search, `X-InferHub-Retrieve-Model` on a chat — or by making the two settings agree.
+
 **Usage accounting.** Every completed request is metered per client and per model — requests,
 prompt tokens, completion tokens, and whether it was served by [cloud burst](#cloud-burst-v24)
 (the one that costs actual money). Embeddings and [document ingestion](#document-ingestion-v25)

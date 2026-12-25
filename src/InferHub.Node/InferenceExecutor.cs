@@ -277,6 +277,8 @@ public sealed class InferenceExecutor(
         Backends.Catalog.CatalogException { Status: { } status } => status,
         InferHub.Shared.ChatGpt.ChatGptUnavailableException { StatusCode: >= 400 and < 500 } unavailable => unavailable.StatusCode,
         InferHub.Shared.ChatGpt.ChatGptUpstreamException { StatusCode: >= 400 and < 500 } upstream => upstream.StatusCode,
+        // Phase 184: a corpus search embedded with a model of the wrong length — the hub passes the 400 on.
+        RetrievalRefusedException => RetrievalRefusedException.Status,
         _ => null
     };
 }

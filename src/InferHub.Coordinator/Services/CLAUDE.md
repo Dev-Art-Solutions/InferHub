@@ -753,10 +753,44 @@ there. 167 and 174 named it. Code: `Endpoints/RetrievalAdmission.cs`, `Admission
   status and the sentence are `AdmissionControl`'s, so 25 D4 (402 before 429, UTC midnight) holds unchanged.
 
 **Not done, named:** a solo node (no client limits); the trail (125) and priority classes (126) for these routes — they are
-not chats; the 500 a search, a federated retrieval or a chat's retrieval gives for an allowed embedding model of the wrong
-dimension (the vector routes give 400) — found in 174, still open.
+not chats; the 500 a search, a federated retrieval or a chat's retrieval gave for an allowed embedding model of the wrong
+dimension (the vector routes give 400) — found in 174, closed by 184 below.
 
 Tests: `RetrievalAdmissionTests` (Coordinator — six routes over real Kestrel: a 429 with `Retry-After` that sends nothing, a
 402 after an embed metered by the real dispatcher, the slot given back, a caller's vector not admitted, a limited key on the
 operator's default, a node-owned ingest refused before the owner is asked, no limits as before, reads not admitted, and the
 route table guard).
+
+### Phase 184 (a query of the wrong length is the caller's 400, everywhere) — load-bearing
+
+Until v3.144 a query embedded by a model whose vectors were not the collection's length reached the store, which threw (the
+local store an `ArgumentException`, Qdrant and pgvector their own errors), and nothing on the search, federated or chat paths
+caught it: a `500`. The vector routes had said `400` since phase 14. The usual cause is two operator settings that disagree —
+`Ingestion:EmbeddingModel` filled the collection, `VectorStore:DefaultEmbeddingModel` asks it. Code: `RetrievalPipeline.EmbedAsync`,
+`RetrievalRefusedException` (both `src/InferHub.Shared/Vector/RetrievalPipeline.cs`).
+
+- **D1, load-bearing — checked once, in the shared pipeline, after the embed and before any store or replica.** The length is
+  asked of the store (`GetCollectionAsync`) and compared with the vector. One place serves the hub, a solo node and the owner
+  of a node-owned collection, and every provider and the node replicas alike. **Rejected: catching each store's error** —
+  three providers and a replica each fail differently, and a fourth would be the hole. The cost is one store read per
+  retrieval (in memory for `local`). A missing collection keeps its own answer (`KeyNotFoundException` → OnMissing, as
+  before). A `keyword` search embeds nothing and is not checked.
+- **D2 — a 400 whatever `Retrieval:OnMissing` says.** OnMissing is for retrieval that cannot happen *now* — no embedding node,
+  no collection. This one can never happen with this model; passing a chat through would answer it ungrounded on every request
+  with nothing to say why. So it is its own exception, not a `RetrievalUnavailableException`, and every surface answers it in
+  its own shape: `{"error","code"}` on a search, the dialect's 400 envelope on a chat (`invalid_request_error`,
+  `code: embedding_dimension_mismatch` on OpenAI's two), and the chat is never dispatched. The sentence names the model, both
+  lengths and the collection, and says which field picks the model.
+- **D3 — federated marks the one source `refused`, with an `error`, and the others answer.** One collection filled by another
+  model is not a reason to fail the fan-out, and `unavailable` would read as an outage.
+- **D4 — a node-owned collection's owner refuses with `InferenceResult.Status` 400** (`RefusalStatus`), and the hub's
+  `NodeCorpusDispatcher` passes exactly 400 on as the same refusal. An owner older than 3.145 sends no status, and any other
+  status (a 404 for a model it lacks) is still the 503 it was.
+
+**Not done, named:** the length is not remembered per collection, so a store read happens on every retrieval; ingestion into a
+collection with a model of the wrong length was already a 400 on `local` and is unchanged (other providers not re-checked).
+
+Tests: `RetrievalDimensionTests` (Coordinator — search, the model named, keyword unaffected, federated per source, six chat
+dialects never dispatched, OnMissing passthrough still 400, the right length as before, a missing collection as before, a
+node owner's 400 passed on and an older owner's failure still 503; 11 of 16 fail with the check switched off),
+`SoloRetrievalDimensionTests` (Mesh — a solo node's search and chats, and the owner's corpus search refused with 400).

@@ -77,6 +77,12 @@ internal static class LocalResponsesEndpoints
             return LocalOpenAiEndpoints.Error(new OpenAiRequestException(
                 LocalApiEndpoints.RetrievalRefusal, StatusCodes.Status501NotImplemented, OpenAiErrorTypes.ApiError, code: "retrieval_unavailable"));
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return LocalOpenAiEndpoints.Error(new OpenAiRequestException(
+                ex.Message, RetrievalRefusedException.Status, OpenAiErrorTypes.InvalidRequest, code: ex.Code));
+        }
         catch (RetrievalUnavailableException ex)
         {
             return LocalOpenAiEndpoints.Error(new OpenAiRequestException(

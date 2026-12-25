@@ -172,6 +172,13 @@ public static class FederatedRetrievalEndpoints
             // back to a different corpus or dropping the name silently.
             return CollectionResult.Empty(collection, "unavailable", ElapsedMs(started));
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: this collection cannot be searched with this embedding model; the others still answer, and this
+            // source says why rather than reading as an outage.
+            var refused = CollectionResult.Empty(collection, "refused", ElapsedMs(started));
+            return refused with { Source = refused.Source with { Error = ex.Message } };
+        }
         catch (RetrievalUnavailableException)
         {
             return CollectionResult.Empty(collection, "unavailable", ElapsedMs(started));
@@ -247,7 +254,9 @@ public static class FederatedRetrievalEndpoints
         [property: JsonPropertyName("collection")] string Collection,
         [property: JsonPropertyName("status")] string Status,
         [property: JsonPropertyName("matches")] int Matches,
-        [property: JsonPropertyName("elapsedMs")] long ElapsedMs);
+        [property: JsonPropertyName("elapsedMs")] long ElapsedMs,
+        // Phase 184: why a "refused" source answered nothing. Absent for every other status.
+        [property: JsonPropertyName("error"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Error = null);
 
     internal sealed record CollectionResult(string Collection, IReadOnlyList<VectorMatch> Matches, FederatedSourceResult Source)
     {

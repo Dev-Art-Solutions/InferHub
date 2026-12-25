@@ -88,6 +88,12 @@ public static class ResponsesEndpoints
             return OpenAiEndpoints.Error(new OpenAiRequestException(
                 ex.Message, StatusCodes.Status404NotFound, OpenAiErrorTypes.NotFound, code: "collection_not_found"));
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return OpenAiEndpoints.Error(new OpenAiRequestException(
+                ex.Message, RetrievalRefusedException.Status, OpenAiErrorTypes.InvalidRequest, code: ex.Code));
+        }
         catch (RetrievalUnavailableException ex)
         {
             logger.LogWarning(ex, "Retrieval unavailable for a /v1/responses request");

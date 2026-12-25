@@ -257,6 +257,9 @@ internal sealed class HubHost : IAsyncDisposable
 
         public string? Failure { get; set; }
 
+        /// <summary>Phase 184: with <see cref="Failure"/>, the 4xx a node gives for a refusal that is the caller's.</summary>
+        public int? FailureStatus { get; set; }
+
         public string? LastJobJson { get; private set; }
 
         /// <summary>The kind of the last job dispatched — phase 44 added two that are not inference.</summary>
@@ -283,7 +286,9 @@ internal sealed class HubHost : IAsyncDisposable
 
             if (Failure is not null)
             {
-                return Task.FromResult(InferenceResult.Failed(job.JobId, Failure));
+                return Task.FromResult(FailureStatus is { } status
+                    ? InferenceResult.Refused(job.JobId, Failure, status)
+                    : InferenceResult.Failed(job.JobId, Failure));
             }
 
             var body = job.Kind.StartsWith("corpus-", StringComparison.Ordinal) && CorpusResponse is not null

@@ -70,6 +70,11 @@ internal static class LocalInferenceEndpoints
                 LocalApiEndpoints.JsonOptions,
                 statusCode: StatusCodes.Status501NotImplemented);
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Error(RetrievalRefusedException.Status, ex.Message);
+        }
         catch (RetrievalUnavailableException ex)
         {
             return Error(StatusCodes.Status424FailedDependency, ex.Message);

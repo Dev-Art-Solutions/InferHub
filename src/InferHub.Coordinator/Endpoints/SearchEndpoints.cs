@@ -99,6 +99,11 @@ public static class SearchEndpoints
                     new SearchResponse(collection, query.Mode ?? "vector", remote.Select(ToHit).ToArray()),
                     JsonOptions);
             }
+            catch (RetrievalRefusedException ex)
+            {
+                // Phase 184: the owner refused the query as the hub's pipeline would — its 400, passed on.
+                return Results.Json(new { error = ex.Message, code = ex.Code }, JsonOptions, statusCode: RetrievalRefusedException.Status);
+            }
             catch (NodeCorpusUnavailableException ex)
             {
                 return Results.Json(new { error = ex.Message }, JsonOptions, statusCode: StatusCodes.Status503ServiceUnavailable);
@@ -118,6 +123,11 @@ public static class SearchEndpoints
         try
         {
             matches = await pipeline.SearchAsync(retrieval, query.Query!, query.Model, cancellationToken);
+        }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Results.Json(new { error = ex.Message, code = ex.Code }, JsonOptions, statusCode: RetrievalRefusedException.Status);
         }
         catch (RetrievalUnavailableException ex)
         {

@@ -88,6 +88,12 @@ internal static class LocalOpenAiEndpoints
                 OpenAiErrorTypes.ApiError,
                 code: "retrieval_unavailable"));
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Error(new OpenAiRequestException(
+                ex.Message, RetrievalRefusedException.Status, OpenAiErrorTypes.InvalidRequest, code: ex.Code));
+        }
         catch (RetrievalUnavailableException ex)
         {
             return Error(new OpenAiRequestException(

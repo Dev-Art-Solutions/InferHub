@@ -162,6 +162,11 @@ public static class InferenceEndpoints
         {
             return Error(StatusCodes.Status404NotFound, ex.Message);
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Error(RetrievalRefusedException.Status, ex.Message);
+        }
         catch (RetrievalUnavailableException ex)
         {
             logger.LogWarning(ex, "Retrieval unavailable for generate request");
@@ -213,6 +218,11 @@ public static class InferenceEndpoints
         catch (CollectionNotVisibleException ex)
         {
             return Error(StatusCodes.Status404NotFound, ex.Message);
+        }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Error(RetrievalRefusedException.Status, ex.Message);
         }
         catch (RetrievalUnavailableException ex)
         {

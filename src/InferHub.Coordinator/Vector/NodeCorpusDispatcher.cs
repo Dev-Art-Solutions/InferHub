@@ -82,6 +82,15 @@ public sealed class NodeCorpusDispatcher(
 
         var result = await dispatcher.DispatchAsync(route, job, cancellationToken);
 
+        if (!result.Success && result.Status == RetrievalRefusedException.Status)
+        {
+            // Phase 184: the owner says the query is the caller's to fix (a vector of the wrong length) — not that it is
+            // down. An owner older than 3.145 sends no status, and any other refusal (a 404 for a model it lacks) is still
+            // the 503 below, as it was.
+            throw new RetrievalRefusedException(
+                result.Error ?? $"the node that owns '{search.Collection}' refused the search", RetrievalRefusedException.DimensionMismatchCode);
+        }
+
         if (!result.Success || string.IsNullOrEmpty(result.ResponseJson))
         {
             throw new NodeCorpusUnavailableException(

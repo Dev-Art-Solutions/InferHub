@@ -66,6 +66,11 @@ internal static class LocalSearchEndpoints
         {
             matches = await pipeline.SearchAsync(retrieval, query.Query!, query.Model, cancellationToken);
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Results.Json(new { error = ex.Message, code = ex.Code }, LocalApiEndpoints.JsonOptions, statusCode: RetrievalRefusedException.Status);
+        }
         catch (RetrievalUnavailableException ex)
         {
             return Error(StatusCodes.Status424FailedDependency, ex.Message);

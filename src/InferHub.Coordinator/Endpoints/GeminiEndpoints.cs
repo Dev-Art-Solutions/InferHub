@@ -115,6 +115,11 @@ public static class GeminiEndpoints
         {
             return Error(ex.Message, StatusCodes.Status404NotFound);
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Error(ex.Message, RetrievalRefusedException.Status);
+        }
         catch (RetrievalUnavailableException ex)
         {
             logger.LogWarning(ex, "Retrieval unavailable for a Gemini request");

@@ -72,6 +72,11 @@ internal static class LocalMessagesEndpoints
         {
             return Error(LocalApiEndpoints.RetrievalRefusal, StatusCodes.Status501NotImplemented);
         }
+        catch (RetrievalRefusedException ex)
+        {
+            // Phase 184: the caller's to fix, so a 400 whatever OnMissing says.
+            return Error(ex.Message, RetrievalRefusedException.Status);
+        }
         catch (RetrievalUnavailableException ex)
         {
             return Error(ex.Message, StatusCodes.Status424FailedDependency);
