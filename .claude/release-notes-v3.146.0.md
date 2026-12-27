@@ -42,6 +42,15 @@ retrieval, a model lookup, two keys with a list, and `ensure`. 13/13. The same s
 (`ensure` was left out there, because that version would have started a real pull). The four that pass are the ones that should not
 change: the list, the listed name, another tag, and a model outside a key's list.
 
+## Checked on the published images
+
+`inferhub-coordinator:3.146.0` and `inferhub-node:3.146.0`, both revision `662fd30`, their `/app` pulled from GHCR and run natively
+(binaries, not the containers: the images' OS layers were not exercised), over the same CPU-only Ollama:
+
+- The published coordinator with a node from source, the same requests: 13/13.
+- The published node in solo mode, asked with the short names: a model lookup, another tag refused, a chat, an ingest and a search
+  with `nomic-embed-text`. 5/5.
+
 ## Not established
 
 - `ensure` has no automated test; it was checked live.
