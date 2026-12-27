@@ -353,8 +353,10 @@ public static class OpenAiEndpoints
         metrics.RecordOpenAiRequest();
 
         var providers = services.GetService<IProviderRegistry>();
-        var match = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>())
-            .FirstOrDefault(model => string.Equals(model.Name, id, StringComparison.OrdinalIgnoreCase));
+        var all = ModelDiscovery.Merge(registry, providers, services.GetService<Cluster.ClusterPeers>(), services.GetService<ModelNames>());
+        var listed = ModelNames.AsListed(registry, id, services.GetService<Cluster.ClusterPeers>());
+        var match = all.FirstOrDefault(model => string.Equals(model.Name, id, StringComparison.OrdinalIgnoreCase))
+            ?? all.FirstOrDefault(model => string.Equals(model.Name, listed, StringComparison.OrdinalIgnoreCase));
 
         if (match is null)
         {
@@ -368,7 +370,8 @@ public static class OpenAiEndpoints
 
         return Results.Json(
             new OpenAiModel(
-                match.Name,
+                // Phase 185: found under its other spelling, it answers to the one asked for, as a chat's body does (171 D5).
+                string.Equals(match.Name, id, StringComparison.OrdinalIgnoreCase) ? match.Name : id,
                 ResponseTranslator.UnixNow(),
                 "inferhub",
                 CapabilitiesOf(registry, providers, CapabilitiesByModel(registry), match.Name, services.GetService<ModelNames>())),

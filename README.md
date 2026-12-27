@@ -4907,6 +4907,7 @@ As environment variables: `Models__Aliases__0__Name=smart`, `Models__Aliases__0_
 - A **cloud provider's** model may be listed if that provider already maps it. Nothing goes to a cloud otherwise.
 - The answer carries the name that was asked for, and the **`X-InferHub-Model`** header says which model gave it.
 - **Limits and usage are the real model's.** `AllowedModels` names models, not aliases.
+- Since v3.146 `qwen3.8` and `qwen3.8:latest` are the same model here too.
 - It covers chat and completions in every dialect, embeddings, text jobs, batches and the MCP tools. Image, audio,
   video and rerank models, Brio and a collection's embedding model keep their own names.
 - The file is read again when it changes; a section that is wrong stops the start and says which key. Members of a
@@ -6266,6 +6267,19 @@ that filled it. Asking it with a model of another length (most often `VectorStor
 `Retrieval:OnMissing=passthrough` does not change it: that setting is for retrieval that cannot happen now (no embedding
 node, no collection), not for one that never can with this model. Fix it by asking with the model the collection was
 filled with — `embeddingModel` on a search, `X-InferHub-Retrieve-Model` on a chat — or by making the two settings agree.
+
+**`name` and `name:latest` are one model (v3.146+).** Ollama lists `nomic-embed-text:latest` and answers to
+`nomic-embed-text`; the coordinator used to match names exactly and answered the short one with a `404`. Now a name nobody
+holds as written is looked for in its other spelling:
+
+- **The name a node lists always wins.** The other spelling is used only when no node (or [cluster](#active-active-every-coordinator-serves-v392)
+  member) holds the one asked for, so a request that worked before goes where it went. `llama3:8b` is still another model.
+- The answer carries the name you asked for, and `X-InferHub-Model` the one the node lists.
+- It covers chat and completions in every dialect, embeddings, text jobs, batches, ingestion, search, `/api/vector`, inline
+  retrieval, `GET /v1/models/{id}` and `POST /api/admin/models/{model}/ensure`. **With an Ollama node that has
+  `nomic-embed-text`, the default `VectorStore:DefaultEmbeddingModel` now works as shipped.**
+- `AllowedModels` may name a model either way. A cloud provider's `ModelMap` is still exact, and so are organisation grants
+  and community rates. An [alias](#model-aliases-v3132) written for that very name still answers it.
 
 **Usage accounting.** Every completed request is metered per client and per model — requests,
 prompt tokens, completion tokens, and whether it was served by [cloud burst](#cloud-burst-v24)

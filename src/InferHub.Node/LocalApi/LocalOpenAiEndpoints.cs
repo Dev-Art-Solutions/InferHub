@@ -330,7 +330,7 @@ internal static class LocalOpenAiEndpoints
             await backend.ListModelsAsync(cancellationToken) ?? [],
             nodeOptions.Value));
 
-        var match = models.FirstOrDefault(model => string.Equals(model.Name, id, StringComparison.OrdinalIgnoreCase));
+        var match = LocalModelNames.Find(models, id);
 
         if (match is null)
         {
@@ -344,7 +344,7 @@ internal static class LocalOpenAiEndpoints
 
         return Results.Json(
             new OpenAiModel(
-                match.Name,
+                match,
                 ResponseTranslator.UnixNow(),
                 "inferhub",
                 SoloCapabilities(models, backend.Kinds, nodeOptions.Value)),

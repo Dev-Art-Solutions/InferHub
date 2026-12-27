@@ -70,10 +70,7 @@ public sealed class AdmissionControl
 
         // Outside the allowlist is the same 404 as a model that does not exist — a client is
         // not told that a model exists but is not for them.
-        if (model is not null
-            && limits.AllowedModels is { Count: > 0 }
-            && !limits.AllowedModels.Any(allowed =>
-                string.Equals(allowed?.Trim(), model, StringComparison.OrdinalIgnoreCase)))
+        if (!ModelAllowlist.Allows(client, model))
         {
             return new AdmissionDecision(false, StatusCodes.Status404NotFound, $"model '{model}' not found");
         }

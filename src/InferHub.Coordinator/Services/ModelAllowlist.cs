@@ -1,13 +1,15 @@
 using InferHub.Coordinator.Auth;
 using InferHub.Shared.Ingestion;
+using InferHub.Shared.Models;
 using InferHub.Shared.Vector;
 
 namespace InferHub.Coordinator.Services;
 
 /// <summary>
-/// Phase 174: the one reading of a key's <c>AllowedModels</c> for a model the hub runs <em>beside</em> a request rather than
-/// for it — the embedding model of a vector upsert, an ingestion or a retrieval, and the model a search reranks with. The
-/// rule is 25 D4's (trimmed, case ignored, an empty list allows everything); what is new is where it is asked.
+/// The one reading of a key's <c>AllowedModels</c>. Phase 174 wrote it for a model the hub runs <em>beside</em> a request rather
+/// than for it — the embedding model of a vector upsert, an ingestion or a retrieval, and the model a search reranks with. The
+/// rule is 25 D4's (trimmed, case ignored, an empty list allows everything); what was new is where it is asked. Phase 185 D3: every reader uses it,
+/// and <c>name</c> and <c>name:latest</c> are one model on the list as they are on a node.
 /// </summary>
 public static class ModelAllowlist
 {
@@ -15,7 +17,7 @@ public static class ModelAllowlist
     public static bool Allows(ResolvedClient client, string? model) =>
         string.IsNullOrWhiteSpace(model)
         || client.Limits?.AllowedModels is not { Count: > 0 } list
-        || list.Any(allowed => string.Equals(allowed?.Trim(), model.Trim(), StringComparison.OrdinalIgnoreCase));
+        || list.Any(allowed => ModelTag.Same(allowed, model));
 
     /// <summary>
     /// 174 D2: an embedding model the operator chose for everyone — <c>VectorStore:DefaultEmbeddingModel</c> and
@@ -24,7 +26,7 @@ public static class ModelAllowlist
     /// </summary>
     public static bool MayEmbed(ResolvedClient client, string? model, VectorStoreOptions vector, IngestionOptions? ingestion) =>
         Allows(client, model)
-        || string.Equals(model!.Trim(), vector.DefaultEmbeddingModel, StringComparison.OrdinalIgnoreCase)
+        || ModelTag.Same(model, vector.DefaultEmbeddingModel)
         || (ingestion is { EmbeddingModel: { Length: > 0 } chosen }
-            && string.Equals(model.Trim(), chosen, StringComparison.OrdinalIgnoreCase));
+            && ModelTag.Same(model, chosen));
 }

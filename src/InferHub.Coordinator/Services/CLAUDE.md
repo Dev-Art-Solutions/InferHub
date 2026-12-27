@@ -794,3 +794,33 @@ Tests: `RetrievalDimensionTests` (Coordinator — search, the model named, keywo
 dialects never dispatched, OnMissing passthrough still 400, the right length as before, a missing collection as before, a
 node owner's 400 passed on and an older owner's failure still 503; 11 of 16 fail with the check switched off),
 `SoloRetrievalDimensionTests` (Mesh — a solo node's search and chats, and the owner's corpus search refused with 400).
+
+### Phase 185 (`name` and `name:latest` are one model) — load-bearing
+
+Ollama lists `nomic-embed-text:latest` and answers to `nomic-embed-text`. The hub matched names exactly, so a client's bare name was
+a `404` with the model on the fleet — and so was the hub's own shipped `VectorStore:DefaultEmbeddingModel`, `nomic-embed-text`: a
+search on default settings was a `424`. Found building 184's rig. Code: `ModelTag` (`InferHub.Shared/Models`), `ModelNames.AsListed`.
+
+- **D1, load-bearing — a name is resolved, the registry still matches exactly.** `AsListed` gives the name as somebody lists it:
+  itself when held so written (even by a node that cannot take it now), its other spelling when only that is held. It sits where
+  171 resolves an alias, so admission, routing, metering and the job itself carry the listed name — an engine that lists `foo` is
+  never sent `foo:latest` — and 171 D5 holds: the body has the asked name, `X-InferHub-Model` the listed one. A request that found
+  a node before finds the same nodes. **Rejected: a looser `ModelNamesMatch`** — every reader of the registry (grants, rates,
+  replication) would widen at once, the node would get a name it does not list, and two engines listing `foo` and `foo:latest`
+  would start sharing one name's traffic. Never a provider: its map is the consent (22 D5).
+- **D2 — three doors besides 171's.** `EmbeddingDispatcher` (retrieval and ingestion do not pass `EmbedEdge`), `LlmReranker` (the
+  chat's model before its own dispatch resolves it), and `ClusterForwardingMiddleware`, which now asks with no alias configured too.
+  Also `GET /v1/models/{id}` and Google's, on the hub and a solo node (the id is the one asked), and `ensure`, which counted a node
+  listing `:latest` as without the model and sent another one a pull.
+- **D3 — the allowlist reads both spellings as one model, and a refusal still tells nothing.** `ModelAllowlist.Allows` is now the
+  only reader of `AllowedModels`; without it `["llama3"]` would refuse the `llama3:latest` that `llama3` became. When the other
+  spelling is held and outside the list the name is left as asked, so the `404` is that of a model nobody holds.
+- **D4 — an alias for the very name still answers it.** `{ "Name": "llama3", "Models": ["qwen3"] }` beside a held `llama3:latest` is
+  what that hub did before, and an upgrade must not change which model answers. Differs from a solo node, where the held model wins
+  (171). An alias's targets may be written either way.
+
+**Not done, named:** images, audio, video, Brio, llama.cpp's routes and the cross-encoder (tool names carry no tag); organisation
+grants, community rates and a provider's lists stay exact; a solo node on an engine that lists `foo` still sends it `foo:latest`.
+
+Tests: `ModelTagTests` (Shared), `ModelNameTagTests`, `RerankerTests`, `ClusterForwardingTests` (Coordinator), `ModelAliasTests`
+(Mesh, the solo lookup). 19 fail with the lookup switched off. `ensure` was checked live only.

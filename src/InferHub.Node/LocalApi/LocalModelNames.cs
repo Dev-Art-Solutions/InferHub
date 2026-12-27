@@ -101,6 +101,14 @@ public sealed class LocalModelNames
         }
     }
 
+    /// <summary>
+    /// Phase 185: the name a model answers a lookup under — as listed, or as asked when it is listed as its <c>:latest</c> (an
+    /// alias is not a model and has none). Null when it is not here.
+    /// </summary>
+    internal static string? Find(IReadOnlyList<ModelInfo> listed, string asked) =>
+        listed.FirstOrDefault(model => string.Equals(model.Name, asked, StringComparison.OrdinalIgnoreCase))?.Name
+        ?? (Holds(listed, asked) ? asked : null);
+
     /// <summary>Ollama lists <c>name:latest</c> and answers to <c>name</c>.</summary>
     internal static bool Holds(IReadOnlyList<ModelInfo> held, string model) =>
         held.Any(candidate => string.Equals(candidate.Name, model, StringComparison.OrdinalIgnoreCase)

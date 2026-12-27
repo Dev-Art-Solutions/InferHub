@@ -188,6 +188,17 @@ public class ModelAliasTests
         }
     }
 
+    /// <summary>Phase 185: Ollama answers to <c>llama3</c> and lists <c>llama3:latest</c>; a solo node's model lookup now does too.</summary>
+    [Fact]
+    public async Task ASoloNodeFindsAModelListedUnderItsLatest()
+    {
+        await using var solo = await Solo(new ScriptedBackend { Models = [new ModelInfo("llama3:latest", "d", 1)] });
+
+        Assert.Equal("llama3", JsonDocument.Parse(await solo.Client.GetStringAsync("/v1/models/llama3")).RootElement.GetProperty("id").GetString());
+        Assert.Equal("models/llama3", JsonDocument.Parse(await solo.Client.GetStringAsync("/v1beta/models/llama3")).RootElement.GetProperty("name").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await solo.Client.GetAsync("/v1/models/llama3:8b")).StatusCode);
+    }
+
     [Fact]
     public async Task TheAdminViewSaysWhatEachNameIsNow()
     {

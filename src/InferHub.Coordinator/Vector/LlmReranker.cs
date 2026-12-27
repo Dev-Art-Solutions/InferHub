@@ -22,7 +22,8 @@ internal sealed class LlmReranker(
     Services.IRouter router,
     IDispatcher dispatcher,
     IOptions<VectorStoreOptions> options,
-    ILogger<LlmReranker> logger) : IReranker
+    ILogger<LlmReranker> logger,
+    INodeRegistry? registry = null) : IReranker
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -45,6 +46,9 @@ internal sealed class LlmReranker(
             logger.LogInformation("Rerank skipped: no rerank model resolved; keeping original order");
             return candidates;
         }
+
+        // Phase 185 D2: the chat's model is still the name its caller wrote; its own dispatch resolves that later.
+        model = registry is null ? model : ModelNames.AsListed(registry, model);
 
         var node = router.Route(model, conversationKey: null, capability: CapabilityKinds.Chat);
         if (node is null)

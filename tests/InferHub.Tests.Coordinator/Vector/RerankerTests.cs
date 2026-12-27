@@ -74,6 +74,32 @@ public class RerankerTests
         Assert.Equal(["a", "b"], result.Select(r => r.Id).ToArray());
     }
 
+    /// <summary>Phase 185: the chat's model reaches the reranker as its caller wrote it, and the node by the name it lists.</summary>
+    [Fact]
+    public async Task ABareNameIsSentAsTheNodeListsIt()
+    {
+        var registry = new NodeRegistry();
+        var now = DateTimeOffset.UtcNow;
+        registry.Upsert("c", new NodeRegistration("n", "n", "http://localhost:11434/", "test"), now);
+        registry.ReportModels("c", new NodeModels("n", [new ModelInfo("llama3:latest", "d", 1)], now), now);
+        string? sent = null;
+        var reranker = new LlmReranker(
+            new StubRouter(routeReturnsNode: true),
+            new StubDispatcher((job, _) =>
+            {
+                sent = job.RequestJson;
+                return Task.FromResult(InferenceResult.Succeeded(job.JobId, MessageJson("[1, 9]")));
+            }),
+            Options.Create(new VectorStoreOptions()),
+            NullLogger<LlmReranker>.Instance,
+            registry);
+
+        var result = await reranker.RerankAsync("q", new[] { Chunk("a", "alpha"), Chunk("b", "beta") }, "llama3", CancellationToken.None);
+
+        Assert.Equal(["b", "a"], result.Select(r => r.Id).ToArray());
+        Assert.Contains("\"llama3:latest\"", sent);
+    }
+
     [Fact]
     public async Task SingleCandidateShortCircuitsWithoutDispatch()
     {

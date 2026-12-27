@@ -2,6 +2,7 @@ using System.Text.Json;
 using InferHub.Coordinator.Observability;
 using InferHub.Coordinator.Vector;
 using InferHub.Shared.Contracts;
+using InferHub.Shared.Models;
 using InferHub.Shared.Ollama;
 using Microsoft.Extensions.Options;
 
@@ -17,7 +18,8 @@ public sealed class EmbeddingDispatcher(
     IRequestQueue? queue = null,
     PriorityGate? priority = null,
     Metrics? metrics = null,
-    IOptions<InferHub.Shared.Ingestion.IngestionOptions>? ingestion = null) : IEmbeddingDispatcher
+    IOptions<InferHub.Shared.Ingestion.IngestionOptions>? ingestion = null,
+    INodeRegistry? registry = null) : IEmbeddingDispatcher
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -39,6 +41,14 @@ public sealed class EmbeddingDispatcher(
         {
             logger.LogInformation("Embed for model {Model} refused: outside the allowlist of client {ClientId}", model, client.Id);
             throw new NoEmbeddingNodeException(model);
+        }
+
+        // Phase 185 D2: retrieval and ingestion come here without the edge that resolves a name, and their default,
+        // nomic-embed-text, is listed by every Ollama node as nomic-embed-text:latest. The node is sent the name it lists.
+        if (registry is not null && ModelNames.AsListed(registry, model) is var listed && !string.Equals(listed, model, StringComparison.Ordinal))
+        {
+            model = listed;
+            rawJson = ModelNameJson.Set(rawJson, listed);
         }
 
         var node = Route(model) ?? throw new NoEmbeddingNodeException(model);

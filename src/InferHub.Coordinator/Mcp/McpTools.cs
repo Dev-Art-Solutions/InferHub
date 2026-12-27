@@ -164,7 +164,6 @@ public sealed class McpTools(ILogger<McpTools> logger)
         }
 
         var names = services.GetService<ModelNames>();
-        var allowed = caller.Client.Limits?.AllowedModels is { Count: > 0 } list ? list : null;
         var rows = new JsonArray();
         var text = new StringBuilder();
 
@@ -174,7 +173,7 @@ public sealed class McpTools(ILogger<McpTools> logger)
             var served = names?.StandsFor(model.Name) ?? model.Name;
 
             // An allowlist hides what is not on it, as the 404 does (25 D-note): not told what exists but is not for them.
-            if (allowed is not null && !allowed.Any(a => string.Equals(a?.Trim(), served, StringComparison.OrdinalIgnoreCase)))
+            if (!ModelAllowlist.Allows(caller.Client, served))
             {
                 continue;
             }

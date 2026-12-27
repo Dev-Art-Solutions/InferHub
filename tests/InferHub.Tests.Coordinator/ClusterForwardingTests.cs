@@ -206,6 +206,9 @@ public sealed class ClusterForwardingTests : IAsyncLifetime
     [Theory]
     [InlineData("smart", true)]
     [InlineData("near", false)]
+    // Phase 185: a name as the member that has it lists it, and this member's own node first.
+    [InlineData("peer-model:latest", true)]
+    [InlineData("local-model:latest", false)]
     public async Task AnAliasIsPassedOnToTheMemberThatHasItsModel(string alias, bool passedOn)
     {
         secondChunk.TrySetResult();

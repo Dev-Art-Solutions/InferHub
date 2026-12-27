@@ -99,10 +99,11 @@ internal sealed class ClusterForwardingMiddleware(
             return;
         }
 
-        // Phase 171: an alias is looked for as the model it stands for, across the members — its name is on none of them.
+        // Phase 171: an alias is looked for as the model it stands for, across the members — its name is on none of them. 185: and a
+        // name as the member that has it lists it, with or without :latest.
         var model = await ModelAsync(context);
 
-        if (model is not null && context.RequestServices.GetService<ModelNames>() is { Table.IsEmpty: false } names)
+        if (model is not null && context.RequestServices.GetService<ModelNames>() is { } names)
         {
             var kind = context.Request.Path.Value!.Contains("embed", StringComparison.OrdinalIgnoreCase) ? InferHub.Shared.Contracts.CapabilityKinds.Embed : null;
             model = names.Pick(model, kind, Auth.BearerApiKeyMiddleware.ClientOf(context), peers: peers);

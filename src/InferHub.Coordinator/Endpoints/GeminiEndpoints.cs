@@ -219,12 +219,19 @@ public static class GeminiEndpoints
             return Error($"method not found: GET {GenerateContentTranslator.ModelsPath}/{rest}; it is a POST", StatusCodes.Status404NotFound);
         }
 
-        foreach (var (model, capabilities) in Catalogue(registry, services))
+        // Phase 185: the name asked for, then the spelling a node lists it under; the answer is under the name asked for.
+        var listed = ModelNames.AsListed(registry, name, services.GetService<Cluster.ClusterPeers>());
+
+        foreach (var wanted in new[] { name, listed }.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (string.Equals(model, name, StringComparison.OrdinalIgnoreCase)
-                && GenerateContentTranslator.MethodsFor(capabilities) is { Count: > 0 } methods)
+            foreach (var (model, capabilities) in Catalogue(registry, services))
             {
-                return Results.Text(GenerateContentTranslator.ToModel(model, methods).ToJsonString(JsonOptions), "application/json");
+                if (string.Equals(model, wanted, StringComparison.OrdinalIgnoreCase)
+                    && GenerateContentTranslator.MethodsFor(capabilities) is { Count: > 0 } methods)
+                {
+                    var shown = string.Equals(model, name, StringComparison.OrdinalIgnoreCase) ? model : name;
+                    return Results.Text(GenerateContentTranslator.ToModel(shown, methods).ToJsonString(JsonOptions), "application/json");
+                }
             }
         }
 

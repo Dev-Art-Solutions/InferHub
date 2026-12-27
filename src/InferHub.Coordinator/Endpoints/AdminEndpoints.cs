@@ -1183,7 +1183,12 @@ public static class AdminEndpoints
         // Possession, not serviceability (69 D2): a sick node still HAS the model on disk, and
         // counting it as absent would pull twenty gigabytes onto another box to replace one that
         // is already there and will be back in a minute.
-        var holders = registry.FindNodesWithModel(model, includeUnserviceable: true);
+        // Phase 185: a node that lists it with, or without, :latest has it too.
+        var holders = new[] { model, InferHub.Shared.Models.ModelTag.Twin(model) }
+            .OfType<string>()
+            .SelectMany(name => registry.FindNodesWithModel(name, includeUnserviceable: true))
+            .DistinctBy(node => node.ConnectionId, StringComparer.Ordinal)
+            .ToArray();
         var holderConns = holders.Select(h => h.ConnectionId).ToHashSet(StringComparer.Ordinal);
         var byConn = snapshot.ToDictionary(n => n.ConnectionId, StringComparer.Ordinal);
 
@@ -1203,7 +1208,7 @@ public static class AdminEndpoints
 
         logger.LogInformation(
             "Ensure '{Model}' replicas={Replicas}: {Holders} already present, pulling onto {Pulling}, satisfied={Satisfied}",
-            model, replicas, holders.Count, pulling.Count, plan.Satisfied);
+            model, replicas, holders.Length, pulling.Count, plan.Satisfied);
 
         return Results.Ok(new
         {

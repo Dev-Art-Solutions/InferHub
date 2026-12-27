@@ -227,12 +227,12 @@ internal static class LocalGeminiEndpoints
         }
 
         var models = names.WithAliases(LocalApiEndpoints.VisibleModels(await backend.ListModelsAsync(cancellationToken) ?? [], nodeOptions.Value));
-        var match = models.FirstOrDefault(model => string.Equals(model.Name, name, StringComparison.OrdinalIgnoreCase));
+        var match = LocalModelNames.Find(models, name);
         var methods = GenerateContentTranslator.MethodsFor(LocalOpenAiEndpoints.SoloCapabilities(models, backend.Kinds, nodeOptions.Value));
 
         return match is null || methods.Count == 0
             ? Error($"models/{name} is not found", StatusCodes.Status404NotFound)
-            : Results.Text(GenerateContentTranslator.ToModel(match.Name, methods).ToJsonString(LocalApiEndpoints.JsonOptions), "application/json");
+            : Results.Text(GenerateContentTranslator.ToModel(match, methods).ToJsonString(LocalApiEndpoints.JsonOptions), "application/json");
     }
 
     internal static IResult Error(string message, int status)
