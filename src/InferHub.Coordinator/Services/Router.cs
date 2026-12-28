@@ -16,7 +16,8 @@ public sealed class Router(
         string? excludeConnectionId = null,
         string? capability = null,
         bool requireStreamedAttachments = false,
-        bool requireStreamedSpeech = false)
+        bool requireStreamedSpeech = false,
+        IReadOnlySet<string>? excludeNodeIds = null)
     {
         // Phase 40: the capability filter runs first and everything after it — least-busy,
         // throughput, sticky affinity, the cordon skip — is untouched. A node that cannot do this
@@ -33,6 +34,11 @@ public sealed class Router(
             candidates = candidates
                 .Where(node => !string.Equals(node.ConnectionId, excludeConnectionId, StringComparison.Ordinal))
                 .ToArray();
+        }
+
+        if (excludeNodeIds is { Count: > 0 })
+        {
+            candidates = candidates.Where(node => !excludeNodeIds.Contains(node.NodeId)).ToArray();
         }
 
         if (candidates.Count == 0)

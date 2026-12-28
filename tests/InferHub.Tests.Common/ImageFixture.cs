@@ -220,6 +220,9 @@ internal sealed class ImageMesh : IAsyncDisposable
     /// <summary>Phase 89: <c>Dispatcher:Deadlines</c> for the hub under test.</summary>
     private IReadOnlyDictionary<string, int>? deadlines;
 
+    /// <summary>Phase 186: whatever else the hub under test needs registered, such as its priorities.</summary>
+    private Action<IServiceCollection>? configureServices;
+
     public static async Task<ImageMesh> StartAsync(
         long? maxAttachmentBytes = null,
         ClientLimits? limits = null,
@@ -232,11 +235,13 @@ internal sealed class ImageMesh : IAsyncDisposable
         bool video = false,
         IReadOnlyDictionary<string, int>? deadlines = null,
         int? cancelGraceSeconds = null,
+        Action<IServiceCollection>? configureServices = null,
         params string[] workerArguments)
     {
         var mesh = new ImageMesh
         {
             cancelGraceSeconds = cancelGraceSeconds,
+            configureServices = configureServices,
             deadlines = deadlines,
             seamRepair = seamRepair,
             manifests = ImageFixture.Manifests(video, workerArguments),
@@ -336,6 +341,8 @@ internal sealed class ImageMesh : IAsyncDisposable
         builder.Services.AddSingleton<InferHub.Shared.Mcp.McpSessions>();
         builder.Services.AddSingleton<InferHub.Shared.Mcp.McpCalls>();
         builder.Services.AddSingleton<InferHub.Coordinator.Mcp.McpTools>();
+
+        configureServices?.Invoke(builder.Services);
 
         app = builder.Build();
         Jobs = app.Services.GetRequiredService<ImageJobRegistry>();

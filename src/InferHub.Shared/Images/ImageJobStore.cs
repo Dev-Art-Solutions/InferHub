@@ -201,7 +201,9 @@ public sealed class ImageJobRecord
         DateTimeOffset createdAt,
         string capability = Contracts.CapabilityKinds.Image,
         ImageSize? size = null,
-        double? seconds = null)
+        double? seconds = null,
+        int rank = 0,
+        string? priority = null)
     {
         Id = id;
         ClientId = clientId;
@@ -211,10 +213,18 @@ public sealed class ImageJobRecord
         Capability = capability;
         Size = size;
         Seconds = seconds;
+        Rank = rank;
+        Priority = priority;
         State = ImageJobStates.Queued;
     }
 
     public Guid Id { get; }
+
+    /// <summary>Phase 186: its class as a number, higher first. The same for every job while the hub has no priorities.</summary>
+    internal int Rank { get; }
+
+    /// <summary>Phase 186: the class it waits at, or null while the hub has no priorities.</summary>
+    public string? Priority { get; }
 
     /// <summary>
     /// Which surface this job belongs to — <c>image</c>, <c>image-edit</c> or <c>video</c>
@@ -322,11 +332,21 @@ public sealed class ImageJobStore
     private readonly Dictionary<Guid, ImageJobRecord> jobs = new();
     private readonly IImageJobArchive archive;
 
-    /// <summary>Insertion order, which is the queue order. FIFO, deliberately (D5).</summary>
+    /// <summary>
+    /// Insertion order. It is the queue order too, except between classes of work (186 D3) — see <see cref="Line"/>.
+    /// </summary>
     private readonly List<Guid> order = new();
 
-    public ImageJobStore(ImageJobOptions options, TimeProvider? time = null, IImageJobArchive? archive = null)
+    private readonly TimeSpan? maxOvertaken;
+
+    /// <param name="maxOvertaken">Phase 186 D3: how long a queued job may be overtaken by a higher class. Null: for ever.</param>
+    public ImageJobStore(
+        ImageJobOptions options,
+        TimeProvider? time = null,
+        IImageJobArchive? archive = null,
+        TimeSpan? maxOvertaken = null)
     {
+        this.maxOvertaken = maxOvertaken;
         Options = options;
         this.time = time ?? TimeProvider.System;
         this.archive = archive ?? NoImageJobArchive.Instance;
@@ -349,7 +369,14 @@ public sealed class ImageJobStore
     /// three more of them (the capability, the geometry and the duration) and a fifth and sixth
     /// positional argument is how a call site silently swaps two.
     /// </remarks>
-    public bool TryCreate(Guid id, string clientId, IImageRequest request, out ImageJobRecord record)
+    /// <param name="rank">Phase 186: the class as a number, higher first. A full queue counts only this class and above (186 D4).</param>
+    public bool TryCreate(
+        Guid id,
+        string clientId,
+        IImageRequest request,
+        out ImageJobRecord record,
+        int rank = 0,
+        string? priority = null)
     {
         var now = time.GetUtcNow();
 
@@ -359,7 +386,9 @@ public sealed class ImageJobStore
 
             foreach (var jobId in order)
             {
-                if (jobs.TryGetValue(jobId, out var existing) && existing.State == ImageJobStates.Queued)
+                if (jobs.TryGetValue(jobId, out var existing)
+                    && existing.State == ImageJobStates.Queued
+                    && existing.Rank >= rank)
                 {
                     queued++;
                 }
@@ -379,7 +408,9 @@ public sealed class ImageJobStore
                 now,
                 request.Capability,
                 request.Size,
-                request.Seconds)
+                request.Seconds,
+                rank,
+                priority)
             {
                 LastTouched = now
             };
@@ -459,12 +490,25 @@ public sealed class ImageJobStore
     {
         lock (gate)
         {
-            return order
-                .Select(id => jobs.TryGetValue(id, out var record) ? record : null)
-                .Where(record => record is { State: ImageJobStates.Queued })
-                .Select(record => record!)
-                .ToArray();
+            return Line();
         }
+    }
+
+    /// <summary>
+    /// The line, under <see cref="gate"/>: higher class first, then order of arrival (186 D3). A job overtaken for
+    /// <see cref="maxOvertaken"/> goes before every class. With one class this is order of arrival.
+    /// </summary>
+    private ImageJobRecord[] Line()
+    {
+        var now = time.GetUtcNow();
+
+        // OrderByDescending is stable, which is what keeps arrival order inside a class.
+        return order
+            .Select(id => jobs.TryGetValue(id, out var record) ? record : null)
+            .Where(record => record is { State: ImageJobStates.Queued })
+            .Select(record => record!)
+            .OrderByDescending(record => maxOvertaken is { } limit && now - record.CreatedAt >= limit ? int.MaxValue : record.Rank)
+            .ToArray();
     }
 
     /// <summary>1-based place in line, or null once it is no longer queued.</summary>
@@ -472,24 +516,9 @@ public sealed class ImageJobStore
     {
         lock (gate)
         {
-            var position = 0;
+            var index = Array.FindIndex(Line(), record => record.Id == id);
 
-            foreach (var jobId in order)
-            {
-                if (!jobs.TryGetValue(jobId, out var record) || record.State != ImageJobStates.Queued)
-                {
-                    continue;
-                }
-
-                position++;
-
-                if (record.Id == id)
-                {
-                    return position;
-                }
-            }
-
-            return null;
+            return index < 0 ? null : index + 1;
         }
     }
 
@@ -1118,6 +1147,9 @@ public static class ImageJobView
         startedAt = record.StartedAt,
         completedAt = record.CompletedAt,
         queuePosition,
+
+        // Phase 186: absent while the hub has no priorities, so that document is unchanged.
+        priority = record.Priority,
         node = record.NodeId,
         step = record.Step,
         totalSteps = record.TotalSteps,

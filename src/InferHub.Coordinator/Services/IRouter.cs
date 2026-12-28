@@ -17,11 +17,16 @@ public interface IRouter
     /// with a file is not a candidate for one, and a fleet of them answers with the 503 that names
     /// the version rather than with a sentence about attachments.
     /// </param>
+    /// <param name="excludeNodeIds">
+    /// Phase 186. Nodes the caller already has work on. A set, because the media queue holds one job per node and one
+    /// exclusion let it give up while a third machine stood idle.
+    /// </param>
     RoutableNode? Route(
         string model,
         string? conversationKey = null,
         string? excludeConnectionId = null,
         string? capability = null,
         bool requireStreamedAttachments = false,
-        bool requireStreamedSpeech = false);
+        bool requireStreamedSpeech = false,
+        IReadOnlySet<string>? excludeNodeIds = null);
 }

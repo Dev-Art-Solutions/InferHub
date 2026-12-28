@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using InferHub.Coordinator.Services;
 using InferHub.Shared.Contracts;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace InferHub.Tests;
 
@@ -228,6 +230,59 @@ public class ImageJobTests
     }
 
     // ---- helpers --------------------------------------------------------------------------------
+
+    /// <summary>Phase 186, over HTTP: the header lowers a request's class on each media route, and never raises it.</summary>
+    [Fact]
+    public async Task ARequestLowersItsClassWithTheHeaderAndALowerClassDoesNotFillTheQueueForAHigherOne()
+    {
+        await using var mesh = await ImageMesh.StartAsync(
+            configureImages: options => options.Jobs.MaxQueueDepth = 2,
+            configureServices: services =>
+            {
+                services.Configure<PriorityOptions>(options => options.Enabled = true);
+                services.AddSingleton<PriorityGate>();
+            },
+            video: true,
+            workerArguments: ["--image-step-ms", StepMs.ToString()]);
+
+        await Submit(mesh);
+        var background = await SubmitAs(mesh, PriorityClasses.Background);
+        Assert.Equal("background", background.GetProperty("priority").GetString());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await PostAs(mesh, PriorityClasses.Background, twice: true)).StatusCode);
+
+        // The queue is full for background work and not for this: a raise is ignored, so it is normal.
+        var normal = await SubmitAs(mesh, PriorityClasses.Essential);
+        Assert.Equal("normal", normal.GetProperty("priority").GetString());
+        Assert.Equal(1, normal.GetProperty("queuePosition").GetInt32());
+
+        // The clip's route reads the same header, into the same line.
+        using var clip = new HttpRequestMessage(HttpMethod.Post, "/v1/videos") { Content = JsonContent.Create(new { model = ImageFixture.VideoModel, prompt = "x" }) };
+        clip.Headers.Add(PriorityGate.Header, PriorityClasses.Background);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await mesh.Client.SendAsync(clip)).StatusCode);
+
+        var ended = await WaitFor(mesh, normal.GetProperty("id").GetString()!, ImageJobStates.Succeeded, TimeSpan.FromSeconds(60));
+        var after = await WaitFor(mesh, background.GetProperty("id").GetString()!, ImageJobStates.Succeeded, TimeSpan.FromSeconds(60));
+        Assert.True(ended.GetProperty("startedAt").GetDateTimeOffset() < after.GetProperty("startedAt").GetDateTimeOffset());
+    }
+
+    private static async Task<HttpResponseMessage> PostAs(ImageMesh mesh, string priority, bool twice = false)
+    {
+        if (twice)
+        {
+            (await PostAs(mesh, priority)).EnsureSuccessStatusCode();
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/images/jobs") { Content = JsonContent.Create(ImageEndpointTests.Body()) };
+        request.Headers.Add(PriorityGate.Header, priority);
+        return await mesh.Client.SendAsync(request);
+    }
+
+    private static async Task<JsonElement> SubmitAs(ImageMesh mesh, string priority)
+    {
+        var response = await PostAs(mesh, priority);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
 
     private static Task<ImageMesh> Mesh(
         string? workerArgument = null,

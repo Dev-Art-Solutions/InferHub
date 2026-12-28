@@ -257,6 +257,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 180 | [Names stay home](#names-stay-home-v3141) — `X-InferHub-Names: keep`: names, addresses and numbers become placeholders before a request goes to a machine of another owner, and come back in the answer; found by your own word list, by patterns, and by a model on your own machine (done) | `v3.141.0` |
 | 181 | [Ends at home: your own machine keeps the text](#ends-at-home-your-own-machine-keeps-the-text-v3142) — `ShardGroups:<name>:HomeLayers`: a community group's first and last layers and the output run on your own node; we attacked the middle and every token came back, so it is capacity, not privacy (done) | `v3.142.0` |
 | 182 | [Signed statements: one line per period, a proof per account](#signed-statements-one-line-per-period-a-proof-per-account-v3143) — `Community:Statements`: when a period ends the coordinator signs its whole book — the last entry, its hash and a tree over every balance — and each account proves its own line; `POST /api/admin/community/withdraw` writes a payout back; 175–181 checked again on the published images (done) | `v3.143.0` |
+| 186 | [A queue for pictures and clips that knows what is urgent](#the-queue-is-in-order-and-one-blocked-job-does-not-stop-it) — a job no free machine can take no longer stops the ones behind it, every free machine is used, and with `Priority:Enabled` pictures and clips go in class order (done) | `v3.147.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -2587,8 +2588,9 @@ Priority__BackgroundMaxWaitSeconds=600       # how long it waits before a 503
   gains `priority`. All only while it is on.
 - **What it does not do.** It never stops a running job to make room. It covers chat and generate
   (`/api/chat`, `/api/generate`, `/v1/chat/completions`, `/v1/completions`) and, since v3.128,
-  embeddings (`/api/embed`, `/api/embeddings`, `/v1/embeddings`, a batch's embeddings lines) — not
-  tools, audio, images or video. A node that declares neither a concurrency cap nor slots has no
+  embeddings (`/api/embed`, `/api/embeddings`, `/v1/embeddings`, a batch's embeddings lines). Since
+  v3.147 pictures and clips go by class too, [in their own queue](#the-queue-is-in-order-and-one-blocked-job-does-not-stop-it) —
+  not tools or audio. A node that declares neither a concurrency cap nor slots has no
   count the hub can reserve from, so nothing is held for it.
 
 ### A certificate per node (v3.87+)
@@ -3993,14 +3995,36 @@ project's "no persisted state" rule rather than added quietly. What that argumen
 The container images set `Images__Jobs__DataDirectory=/data/images`, so mounting a volume at `/data`
 is what makes it survive a `docker run` as well as a restart.
 
-### The queue is FIFO and it is not clever
+### The queue is in order, and one blocked job does not stop it
 
-A GPU running diffusion is a resource there is exactly one of, so the hub gives each capable node one
-image job at a time and takes the queue in order. Shortest-job-first would let a stream of four-step
-requests starve a fifty-step one indefinitely and the starvation would be invisible; fair-share needs
-a notion of tenant weight this project's client model does not have. `Images:Jobs:MaxQueueDepth` (32)
-bounds it, and a full queue is `503` + `Retry-After` — the same status and header as every other
-limit here, so your retry logic behaves identically whichever one it hit.
+A GPU running diffusion is a resource there is exactly one of, so the hub gives each capable node one picture or clip at a time
+and takes the queue in order of arrival. Shortest-job-first would let a stream of four-step requests starve a fifty-step one
+indefinitely, and the starvation would be invisible.
+
+**Since v3.147** a job that no free node can take is stepped over instead of holding up everything behind it: a clip waiting for
+the one machine with its model no longer stops pictures another machine could be making. It loses nothing by it, because whatever
+starts behind it runs on a machine it could not have used. When a machine frees up, the queue is read from the front again.
+
+**With [`Priority:Enabled`](#priority-classes-v386) the queue goes by class.** Essential first, then normal, then background, in
+order of arrival inside a class:
+
+```http
+POST /v1/videos
+X-InferHub-Priority: background
+```
+
+- The client's class comes from `Auth:Clients[].Priority`; the header only lowers it.
+- **A running job is never stopped.** The higher class is next, not now.
+- **Nobody waits for ever.** A job overtaken for `Priority:MediaMaxOvertakenSeconds` (1800) goes before every class.
+- **Background work cannot fill the queue for others.** `Images:Jobs:MaxQueueDepth` (32) counts only jobs of the same class or a
+  higher one. With classes off it counts them all, as before.
+- **No machine is kept free.** `Priority:ReserveSlots` is for chat; on a fleet with one card, a reserve would mean background
+  pictures never run.
+- `queuePosition` and `priority` are in `GET /api/images/jobs` and `GET /api/videos/jobs`. The position is the place in line; a job
+  behind may still start first, on a machine this one cannot use.
+
+A full queue is `503` + `Retry-After`, the same status and header as every other limit here, so your retry logic behaves
+identically whichever one it hit.
 
 ### A node that disappears mid-job fails the job, and never retries it
 
@@ -6484,6 +6508,7 @@ secrets). Defaults are listed below — sensible for a single-host deployment.
 | `Relay:Releases` | GitHub's release list | **v3.104+** — where `POST /api/admin/supply {"release": "latest"}` fetches a node release from (GitHub's API shape, or a mirror). A node is answered only from the supply, never from here. See [A sealed node updates through its coordinator](#a-sealed-node-updates-through-its-coordinator-v3104). |
 | `Audit:Enabled` | `false` | **v3.85+** — append one JSON line per audited request and node event to `Audit:DataDirectory` (`./data/audit`; `/data/audit` in the image), one file per UTC day, kept `Audit:RetentionDays` (90). Never a body, a query string or a key. Read with `GET /api/admin/audit`. See [An audit trail](#an-audit-trail-v385). |
 | `Priority:Enabled` | `false` | **v3.86+** — read `Auth:Clients[].Priority` (`essential`, `normal`, `background`). Background work never takes a model's last `Priority:ReserveSlots` (1) free places and waits up to `Priority:BackgroundMaxWaitSeconds` (600). See [Priority classes](#priority-classes-v386). |
+| `Priority:MediaMaxOvertakenSeconds` | `1800` | **v3.147+** — how long a queued picture or clip may be overtaken by higher classes; past it, it goes first. Only while `Priority:Enabled`. |
 | `Identity:Enabled` | `false` | **v3.87+** — the coordinator issues node certificates (CA under `Identity:DataDirectory`, `./data/identity`; `/data/identity` in the image). `Identity:Require` refuses a node without one; `Identity:CertificateDays` (90), `Identity:TokenMinutes` (60), `Identity:ClockSkewSeconds` (300). On the node: `Coordinator:EnrollmentToken`. See [A certificate per node](#a-certificate-per-node-v387). |
 | `Organisations:Enabled` | `false` | **v3.90+** — nodes and clients belong to organisations (`Auth:Clients[].Organisation`, the token's organisation or `Node:Organisation`; unset: `Organisations:Home`, `home`), and `Organisations:Grants` (`{Owner, To, Models, Capabilities}`) say which organisation's clients may use whose nodes. See [Organisations and the grants between them](#organisations-and-the-grants-between-them-v390). |
 | `Community:Enabled` | `false` | **v3.136+** — keep [points](#machines-that-work-for-others-and-earn-points-v3136) for the community nodes that answer. `Persistence` `file` (default) or `none`; `DataDirectory` `./data/community` (`/data/community` in the image); `EntrySeconds` `60`; `Rates:PromptPer1K` `0.2`, `Rates:GeneratedPer1K` `1`, `Rates:Models` `[{Model, Multiplier}]` (exact or ending in `*`). Not with `Cluster:Enabled`. |
@@ -6497,7 +6522,7 @@ secrets). Defaults are listed below — sensible for a single-host deployment.
 | `Images:Jobs:MaxRetainedBytes` | `536870912` | v3.15. Global ceiling on retained results, LRU-evicting **completed** ones and never an in-flight one. Enforced **on insert**, not on a timer — a timer means the ceiling is a suggestion for one sweep interval. An evicted job reads as `expired` with a reason, so arriving late is a `410` that says what happened rather than a `404` that looks like a bug. |
 | `Images:Jobs:KeepAfterRead` | `false` | v3.15. Off: a delivered image is dropped immediately. On is the setting that makes this hub briefly an image cache, in those words. |
 | `Images:MaxRequestBytes` | `26214400` | v3.18. What one **edit** may send in — the picture and the mask together — refused with a `413` at the edge before anything is buffered onward. A separate key from `MaxResponseBytes` because the two directions are separate risks: outbound is `n` renders of a size you declared, inbound is one upload somebody else chose the size of. Each part is *also* capped by `Tools:MaxAttachmentBytes`. |
-| `Images:Jobs:MaxQueueDepth` | `32` | v3.15. How many image jobs may wait. FIFO, deliberately: shortest-job-first would let a stream of 4-step requests starve a 50-step one invisibly. Full is `503` + `Retry-After`, the same shape as every other limit here. |
+| `Images:Jobs:MaxQueueDepth` | `32` | v3.15. How many pictures and clips may wait; with `Priority:Enabled` (v3.147+), how many of the same class or higher. In order of arrival, deliberately: shortest-job-first would let a stream of 4-step requests starve a 50-step one invisibly. Full is `503` + `Retry-After`, the same shape as every other limit here. |
 | `Usage:Persistence` | `none` | `none` (in-memory, reset on restart) or `postgres` (append-only table). |
 | `Usage:Postgres:ConnectionString` | _(empty)_ | Required when `Persistence=postgres`. Env / user-secrets only. Independent of the vector store's. |
 | `Usage:Postgres:Schema` / `:Table` | `inferhub` / `usage_records` | Where the ledger lives. Created on first use. |

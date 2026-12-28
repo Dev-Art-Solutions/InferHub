@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 namespace InferHub.Coordinator.Services;
 
 /// <summary>
-/// The hub's async image-job surface (phase 47): a bounded FIFO queue, one dispatch per capable
+/// The hub's async image-job surface (phase 47): a bounded queue, one dispatch per capable
 /// node, per-step progress, cooperative cancel, and results that live in memory for five minutes.
 /// </summary>
 /// <remarks>
@@ -19,11 +19,11 @@ namespace InferHub.Coordinator.Services;
 /// everything that needs a fleet: routing, dispatch, metering and the ledger.
 /// </para>
 /// <para>
-/// <b>The queue is FIFO and it is not clever</b> (D5). Shortest-job-first would let a stream of
+/// <b>The queue is in order of arrival, and it is not clever</b> (D5). Shortest-job-first would let a stream of
 /// four-step requests starve a fifty-step one indefinitely, and the starvation would be invisible;
-/// fair-share-by-client needs a notion of tenant weight phase 25's client model does not have and
-/// this phase is not the place to invent one. A GPU running diffusion is a resource there is exactly
-/// one of, so the pump gives each capable node one job at a time and takes the queue in order.
+/// fair-share-by-client needs a notion of tenant weight phase 25's client model does not have. Two things
+/// changed in phase 186: a job that no free node can take no longer stops the ones behind it, and with
+/// <c>Priority:Enabled</c> a higher class goes first. A node still runs one media job at a time.
 /// </para>
 /// <para>
 /// <b>A running job is never retried</b> (D7). Phase-21 D3's pre-stream failover retries a request
@@ -52,6 +52,12 @@ public sealed class ImageJobRegistry
 
     private readonly SemaphoreSlim pump = new(1, 1);
 
+    /// <summary>Counts what asked for a pump, so one asked for during a pump is not lost (186 D2).</summary>
+    private int asked;
+
+    /// <summary>Phase 186. Null while <c>Priority:Enabled</c> is off: every job is then one class.</summary>
+    private readonly PriorityGate? priority;
+
     public ImageJobRegistry(
         IOptions<ImageEdgeOptions> options,
         IRouter router,
@@ -61,12 +67,18 @@ public sealed class ImageJobRegistry
         Metrics metrics,
         IImageJobArchive archive,
         ILogger<ImageJobRegistry> logger,
-        MediaProviders? media = null)
+        MediaProviders? media = null,
+        PriorityGate? priority = null)
     {
+        this.priority = priority is { Enabled: true } ? priority : null;
+
         // Phase 56. The archive is `NoImageJobArchive` unless Images:Jobs:Persistence=file, in which
         // case constructing the store is also what reads the last run's jobs back — see
         // ImageJobStore.Restore for why the window is applied there rather than by the sweeper.
-        store = new ImageJobStore(options.Value.Jobs, archive: archive);
+        store = new ImageJobStore(
+            options.Value.Jobs,
+            archive: archive,
+            maxOvertaken: this.priority is { } gate ? TimeSpan.FromSeconds(gate.Options.MediaMaxOvertakenSeconds) : null);
         this.router = router;
         this.nodes = nodes;
         this.tools = tools;
@@ -82,14 +94,18 @@ public sealed class ImageJobRegistry
     /// Accepts a job, or refuses because the queue is full. The refusal is a <c>503</c> +
     /// <c>Retry-After</c> at the edge — the same status and header as every other limit here.
     /// </summary>
+    /// <param name="priorityClass">Phase 186: the class the edge resolved (126 D2). Ignored while priorities are off.</param>
     public ImageJobRecord? TrySubmit(
         ResolvedClient client,
         IImageRequest request,
-        IDisposable? admissionLease)
+        IDisposable? admissionLease,
+        string? priorityClass = null)
     {
         var id = Guid.NewGuid();
 
-        if (!store.TryCreate(id, client.Id, request, out var record))
+        var waitsAs = priority is null ? null : PriorityClasses.Normalize(priorityClass);
+
+        if (!store.TryCreate(id, client.Id, request, out var record, PriorityClasses.Rank(waitsAs), waitsAs))
         {
             admissionLease?.Dispose();
             return null;
@@ -171,118 +187,110 @@ public sealed class ImageJobRegistry
             pending.TryRemove(record.Id, out var job);
             job?.Dispose();
         }
+
+        // 186 D2: a node that joined, came back or was uncordoned raises nothing here, and a job may be waiting for exactly it.
+        if (store.Queued().Count > 0)
+        {
+            Pump();
+        }
     }
 
     // ---- the pump ------------------------------------------------------------------------------
 
     /// <summary>
     /// Takes the queue in order and starts what it can. Called on every event that could change the
-    /// answer — a submission, a completion, a cancel, a node loss — rather than on a timer, so a
-    /// freed GPU is used in milliseconds instead of at the next tick.
+    /// answer — a submission, a completion, a cancel, a node loss — so a freed GPU is used in
+    /// milliseconds; and by the sweeper, for a node that joined or came back, which is no event here.
     /// </summary>
-    private void Pump() => _ = Task.Run(PumpAsync);
+    private void Pump()
+    {
+        Interlocked.Increment(ref asked);
+        _ = Task.Run(PumpAsync);
+    }
 
     private async Task PumpAsync()
     {
-        if (!await pump.WaitAsync(TimeSpan.Zero))
-        {
-            // Somebody is already pumping. They will see whatever we were going to see, because
-            // they re-read the queue after every start.
-            return;
-        }
+        int seen;
 
-        try
+        do
         {
-            foreach (var record in store.Queued())
+            if (!await pump.WaitAsync(TimeSpan.Zero))
             {
-                if (!pending.TryGetValue(record.Id, out var job))
-                {
-                    continue;
-                }
+                // Somebody is already pumping. They see that they were asked again once they let go (186 D2).
+                return;
+            }
 
-                // Phase 130: the job is routed in its submitter's organisation, not in whichever flow pumps the queue.
-                using var organisation = OrganisationScope.Enter(job.Organisation);
-
-                // Phase 104 D7: a provider takes the job when its policy says so — and under the
-                // default `no-node` only when no node declares the pair at all, so a busy fleet is
-                // waited for rather than quietly billed to a vendor.
-                if (media?.Choose(
-                        job.Request.Capability,
-                        record.Model,
-                        nodeAvailable: nodes.FindNodesWithModel(record.Model, job.Request.Capability).Count > 0) is { } cloud)
-                {
-                    if (store.TryTransition(record.Id, ImageJobStates.Running, nodeId: cloud.ServedBy))
-                    {
-                        _ = RunAsync(record.Id, null, cloud, job);
-                    }
-
-                    continue;
-                }
-
-                var node = media?.NodesAllowed(job.Request.Capability, record.Model) == false
-                    ? null
-                    : Route(record.Model, job.Request.Capability);
-
-                if (node is null)
-                {
-                    // Head-of-line, deliberately: a job behind this one may be routable, and
-                    // stepping over it would be shortest-job-first wearing a scheduler's clothes.
-                    break;
-                }
-
-                if (!store.TryTransition(record.Id, ImageJobStates.Running, nodeId: node.NodeId))
-                {
-                    continue;
-                }
-
-                busyNodes[node.NodeId] = record.Id;
-                _ = RunAsync(record.Id, node, null, job);
+            try
+            {
+                seen = Volatile.Read(ref asked);
+                Pass();
+            }
+            finally
+            {
+                pump.Release();
             }
         }
-        finally
-        {
-            pump.Release();
-        }
+        while (Volatile.Read(ref asked) != seen);
     }
 
     /// <summary>
-    /// A node that declares this capability for this model and is not already running an image job.
-    /// Nothing here reaches into the router's own ranking — it asks for a candidate and then applies
-    /// the one extra rule this phase owns.
+    /// One walk down the line (186 D1). A job no free node can take is stepped over: whatever starts behind it runs on a node
+    /// that could not have taken it, so nothing it was waiting for is taken from it.
     /// </summary>
-    /// <param name="capability">
-    /// <c>image</c> or <c>image-edit</c> (phase 50). <b><see cref="busyNodes"/> is deliberately not
-    /// split by it</b>: the resource a node has exactly one of is the card, and letting an edit and
-    /// a generation start together on one box would be two pipelines' worth of VRAM for a fairness
-    /// rule that exists precisely to stop that.
-    /// </param>
-    private RoutableNode? Route(string model, string capability)
+    private void Pass()
     {
-        var excluded = new HashSet<string>(StringComparer.Ordinal);
+        // Fixed at the start of the walk. A node freed while it runs belongs to the next walk, which begins at the head again —
+        // otherwise a job further down could take the very node an earlier one had just been told was busy.
+        var taken = new HashSet<string>(busyNodes.Keys, StringComparer.Ordinal);
 
-        while (true)
+        foreach (var record in store.Queued())
         {
-            var node = router.Route(
-                model,
-                excludeConnectionId: excluded.Count == 1 ? excluded.First() : null,
-                capability: capability);
+            if (!pending.TryGetValue(record.Id, out var job))
+            {
+                continue;
+            }
+
+            // Phase 130: the job is routed in its submitter's organisation, not in whichever flow pumps the queue.
+            using var organisation = OrganisationScope.Enter(job.Organisation);
+
+            // Phase 104 D7: a provider takes the job when its policy says so — and under the
+            // default `no-node` only when no node declares the pair at all, so a busy fleet is
+            // waited for rather than quietly billed to a vendor.
+            if (media?.Choose(
+                    job.Request.Capability,
+                    record.Model,
+                    nodeAvailable: nodes.FindNodesWithModel(record.Model, job.Request.Capability).Count > 0) is { } cloud)
+            {
+                if (store.TryTransition(record.Id, ImageJobStates.Running, nodeId: cloud.ServedBy))
+                {
+                    job.Started();
+                    _ = RunAsync(record.Id, null, cloud, job);
+                }
+
+                continue;
+            }
+
+            var node = media?.NodesAllowed(job.Request.Capability, record.Model) == false
+                ? null
+                : router.Route(record.Model, capability: job.Request.Capability, excludeNodeIds: taken);
 
             if (node is null)
             {
-                return null;
+                job.Held(priority, record);
+                continue;
             }
 
-            if (!busyNodes.ContainsKey(node.NodeId))
+            if (!store.TryTransition(record.Id, ImageJobStates.Running, nodeId: node.NodeId))
             {
-                return node;
+                continue;
             }
 
-            if (!excluded.Add(node.ConnectionId) || excluded.Count > 1)
-            {
-                // The router takes one exclusion, so past the second distinct candidate there is
-                // nothing more to ask it. Everything it would offer is busy; wait for a completion.
-                return null;
-            }
+            // One media job per node, whatever its kind (50 D1): an edit and a generation starting together on one box would be
+            // two pipelines' worth of VRAM.
+            taken.Add(node.NodeId);
+            busyNodes[node.NodeId] = record.Id;
+            job.Started();
+            _ = RunAsync(record.Id, node, null, job);
         }
     }
 
@@ -518,8 +526,45 @@ public sealed class ImageJobRegistry
         CancellationTokenSource Cancellation,
         OrganisationScope? Organisation = null) : IDisposable
     {
+        private PriorityGate? gate;
+        private IDisposable? waiting;
+        private string heldAs = PriorityClasses.Normal;
+
+        /// <summary>
+        /// The walk passed it by: counted once in <c>inferhub_priority_*</c>, and counted as waiting until it starts or ends.
+        /// Only the pump calls this, one walk at a time.
+        /// </summary>
+        public void Held(PriorityGate? priority, ImageJobRecord record)
+        {
+            if (priority is null || waiting is not null)
+            {
+                return;
+            }
+
+            gate = priority;
+            heldAs = PriorityClasses.Normalize(record.Priority);
+            gate.Queued(heldAs);
+            waiting = gate.Waiting(record.Model, heldAs);
+
+            // A cancel can end the job while it is being marked; its Dispose then found nothing to give back.
+            if (record.IsTerminal)
+            {
+                waiting.Dispose();
+            }
+        }
+
+        public void Started()
+        {
+            if (waiting is not null)
+            {
+                waiting.Dispose();
+                gate!.Released(heldAs);
+            }
+        }
+
         public void Dispose()
         {
+            waiting?.Dispose();
             AdmissionLease?.Dispose();
             Cancellation.Dispose();
         }

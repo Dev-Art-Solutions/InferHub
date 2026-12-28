@@ -345,7 +345,7 @@ public class TextJobArchiveTests
 
     private sealed class StubRouter(RoutableNode node) : InferHub.Coordinator.Services.IRouter
     {
-        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false)
+        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false, IReadOnlySet<string>? excludeNodeIds = null)
             => node;
     }
 

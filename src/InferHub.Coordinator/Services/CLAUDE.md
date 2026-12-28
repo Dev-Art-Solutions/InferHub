@@ -197,7 +197,7 @@ privacy grep, the scrape), `AuditTrailMeshTests` (real SignalR: a node registers
 `PriorityGate.cs` (`Priority:` options + validator, `PriorityClasses`, the gate) and three hooks: `InferenceCore.DispatchAsync`
 (the background hold, the class into the capacity wait, essential past the slot wait), `RequestQueue.WaitForCapacityAsync(model,
 priority, …)`, and `ClientContext.From` (the class, once per request). Chat and generate on both dialects only: embeddings
-(`IEmbeddingDispatcher`), tools, audio, images and video do not pass through `InferenceCore` and are not classed.
+(`IEmbeddingDispatcher`, since 167), tools and audio are not classed here; images and video are, in their own queue, since 186.
 
 **D1 — Three classes, set by the operator per client.** `Auth:Clients[].Priority` = `essential` | `normal` (default) |
 `background`; a misspelt one fails startup (`ApiKeyOptionsValidator`) because the mistake would otherwise run silently as
@@ -824,3 +824,35 @@ grants, community rates and a provider's lists stay exact; a solo node on an eng
 
 Tests: `ModelTagTests` (Shared), `ModelNameTagTests`, `RerankerTests`, `ClusterForwardingTests` (Coordinator), `ModelAliasTests`
 (Mesh, the solo lookup). 19 fail with the lookup switched off. `ensure` was checked live only.
+
+### Phase 186 (the media queue: classes of work, and one job that cannot start no longer stops the rest) — load-bearing
+
+First phase of the video track. `ImageJobRegistry` (pictures, edits, clips: one queue, one media job per node) stopped at the first
+job it could not place, offered the router one node to leave out, and lost a pump asked for while another ran. `PumpAsync`, `Pass`,
+`ImageJobStore.Line`, `IRouter.Route(excludeNodeIds)`, `ImageEndpointSupport.PriorityOf`. No new config needed for D1 and D2.
+
+- **D1, load-bearing — a job no free node can take is stepped over, and that costs it nothing.** 47 D5 stopped there on purpose,
+  fearing shortest-job-first. It is not: the walk goes from the head, so whatever starts behind a job runs on a node that job could
+  not have used. That holds only because **the busy nodes are read once, at the start of a walk**: a node freed half way belongs to
+  the next walk, which starts at the head again. The router is given every busy node to leave out, not one; with one, a third idle
+  machine was missed whenever the two busy ones ranked above it (it had chats in flight, or they were 86's warm ones). **Rejected: a
+  limit on how often a job is stepped over** — the track's index asked for one, and there is nothing for it to bound.
+- **D2 — a pump asked for during a pump runs after it.** `asked` is counted up before the lock is tried and compared after it is let
+  go. The sweeper also pumps, every 5 s, while something is queued: a node that joins, returns or is uncordoned raises no event here.
+- **D3 — with `Priority:Enabled` the line is by class, then arrival, and nobody is overtaken for ever.** 126 D1 and D2 decide the
+  class. A job older than `Priority:MediaMaxOvertakenSeconds` (1800) goes before every class, oldest first. A running job is never
+  stopped (126 D3). The order lives in the store, so `queuePosition` and the pump cannot disagree. **Rejected: `ReserveSlots` for
+  media** — a node runs one media job, so on a fleet with one card a reserve of one means background never runs. The price: an
+  essential clip can wait for one background clip to end; 190's segments make that wait short.
+- **D4 — `MaxQueueDepth` counts a job's own class and above.** Otherwise 32 background clips are a 503 for essential work, which is the
+  inversion the classes exist to prevent. The queue can then hold up to three times the depth.
+
+`inferhub_priority_*` counts media jobs with the rest: held once when a walk passes it by, waiting until it starts or ends, released
+when it starts. It is never timed out: a job already has its 202. The job document has `priority` only while classes are on.
+
+**Not done, named:** tools and audio have no class; a solo node has one client and one line, unchanged; OpenAI's video object has no
+place for a queue position or a class, so a clip's are read from `GET /api/videos/jobs`.
+
+Tests: `MediaQueueTests` (Coordinator, the real router), `ImageJobRetentionTests` (Shared, the line and the depth), `ImageJobTests`
+(Mesh, the header over HTTP). Stopping at the head, one exclusion, no second pump and no classes were each put back in turn; each
+fails at least one.

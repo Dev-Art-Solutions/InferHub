@@ -1,4 +1,5 @@
 using System.Text.Json;
+using InferHub.Coordinator.Auth;
 using InferHub.Coordinator.Services;
 using InferHub.Shared.Contracts;
 using InferHub.Shared.Images;
@@ -27,6 +28,26 @@ internal static class ImageEndpointSupport
         var images = httpContext.RequestServices.GetService<IOptions<ImageEdgeOptions>>()?.Value ?? new ImageEdgeOptions();
 
         return images.Resolve(AttachmentCap(httpContext));
+    }
+
+    /// <summary>
+    /// Phase 186: the class this picture or clip waits at — the client's, or a lower one the request asked for (126 D2) — and
+    /// null while priorities are off. Asked once per accepted request: it is also where the request is counted and audited.
+    /// </summary>
+    public static string? PriorityOf(HttpContext httpContext)
+    {
+        if (httpContext.RequestServices.GetService<PriorityGate>() is not { Enabled: true } gate)
+        {
+            return null;
+        }
+
+        var priority = gate.ClassOf(
+            BearerApiKeyMiddleware.ClientOf(httpContext),
+            httpContext.Request.Headers[PriorityGate.Header].ToString());
+
+        AuditScope.Prioritised(priority);
+        gate.Counted(priority);
+        return priority;
     }
 
     public static long AttachmentCap(HttpContext httpContext) =>

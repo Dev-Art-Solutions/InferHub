@@ -152,7 +152,7 @@ public class BackendHealthRefusalTests
     /// <summary>Every case here is one where routing already came back empty.</summary>
     private sealed class NoRouteRouter : IRouter
     {
-        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false)
+        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false, IReadOnlySet<string>? excludeNodeIds = null)
             => null;
     }
 

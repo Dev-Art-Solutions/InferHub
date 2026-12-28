@@ -386,7 +386,7 @@ public class BatchTests
         /// <summary>The router's answer for a model the node holds, and none for any other — the 404 path is InferenceCore's own.</summary>
         private sealed class ModelRouter : InferHub.Coordinator.Services.IRouter
         {
-            public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false)
+            public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false, IReadOnlySet<string>? excludeNodeIds = null)
                 => model == "llama3" || model == "nomic" ? new RoutableNode("conn-a", "node-a", "alpha") : null;
         }
     }

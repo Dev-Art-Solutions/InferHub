@@ -153,6 +153,52 @@ public class ImageJobRetentionTests
         return record;
     }
 
+    /// <summary>Phase 186 D3: higher class first, arrival inside a class, and no job overtaken for longer than the limit.</summary>
+    [Fact]
+    public void TheLineIsByClassUntilAJobHasBeenOvertakenForLongEnough()
+    {
+        var time = new FakeTime(DateTimeOffset.UnixEpoch);
+        var store = new ImageJobStore(new ImageJobOptions(), time, maxOvertaken: TimeSpan.FromMinutes(30));
+
+        var background = Queue(store, 0);
+        time.Advance(TimeSpan.FromMinutes(20));
+        var normal = Queue(store, 1);
+        var first = Queue(store, 2);
+        var second = Queue(store, 2);
+
+        Assert.Equal([first, second, normal, background], store.Queued().Select(record => record.Id));
+        Assert.Equal(4, store.QueuePosition(background));
+
+        time.Advance(TimeSpan.FromMinutes(10));
+
+        Assert.Equal([background, first, second, normal], store.Queued().Select(record => record.Id));
+        Assert.Equal(1, store.QueuePosition(background));
+        Assert.Null(store.QueuePosition(Guid.NewGuid()));
+    }
+
+    /// <summary>Phase 186 D4: a full queue is full for a class once that many of it or above it wait.</summary>
+    [Fact]
+    public void ALowerClassDoesNotFillTheQueueForAHigherOne()
+    {
+        var store = new ImageJobStore(new ImageJobOptions { MaxQueueDepth = 2 });
+        Queue(store, 0);
+        Queue(store, 0);
+
+        Assert.False(store.TryCreate(Guid.NewGuid(), "client", AJob(), out _, rank: 0));
+
+        Queue(store, 2);
+        Queue(store, 2);
+        Assert.False(store.TryCreate(Guid.NewGuid(), "client", AJob(), out _, rank: 2));
+        Assert.False(store.TryCreate(Guid.NewGuid(), "client", AJob(), out _, rank: 1));
+    }
+
+    private static Guid Queue(ImageJobStore store, int rank)
+    {
+        var id = Guid.NewGuid();
+        Assert.True(store.TryCreate(id, "client", AJob(), out _, rank));
+        return id;
+    }
+
     private sealed class FakeTime(DateTimeOffset start) : TimeProvider
     {
         private DateTimeOffset now = start;

@@ -165,7 +165,7 @@ public static class ImageEndpoints
             return refusal;
         }
 
-        var record = jobs.TrySubmit(context.Client, request, admission.Lease);
+        var record = jobs.TrySubmit(context.Client, request, admission.Lease, ImageEndpointSupport.PriorityOf(httpContext));
 
         if (record is null)
         {

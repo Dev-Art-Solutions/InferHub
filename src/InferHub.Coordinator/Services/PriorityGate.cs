@@ -52,6 +52,12 @@ public sealed class PriorityOptions
 
     /// <summary>How long background work may wait for a place before a 503. Long on purpose: it is paused, not refused.</summary>
     public int BackgroundMaxWaitSeconds { get; set; } = 600;
+
+    /// <summary>
+    /// Phase 186 D3. How long a picture or a clip may be overtaken by higher classes in the media queue. Past it, it goes
+    /// before every class, oldest first. Longer than a chat's wait because one clip is minutes.
+    /// </summary>
+    public int MediaMaxOvertakenSeconds { get; set; } = 1800;
 }
 
 public sealed class PriorityOptionsValidator : IValidateOptions<PriorityOptions>
@@ -73,6 +79,11 @@ public sealed class PriorityOptionsValidator : IValidateOptions<PriorityOptions>
         if (options.BackgroundMaxWaitSeconds is < 1 or > 86_400)
         {
             failures.Add($"Priority:BackgroundMaxWaitSeconds {options.BackgroundMaxWaitSeconds} is out of range; use 1 to 86400.");
+        }
+
+        if (options.MediaMaxOvertakenSeconds is < 1 or > 86_400)
+        {
+            failures.Add($"Priority:MediaMaxOvertakenSeconds {options.MediaMaxOvertakenSeconds} is out of range; use 1 to 86400.");
         }
 
         return failures.Count > 0 ? ValidateOptionsResult.Fail(failures) : ValidateOptionsResult.Success;

@@ -167,7 +167,7 @@ public class RerankerTests
 
     private sealed class StubRouter(bool routeReturnsNode) : IRouter
     {
-        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false)
+        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false, IReadOnlySet<string>? excludeNodeIds = null)
             => routeReturnsNode ? new RoutableNode("conn", "node-1", "node") : null;
     }
 

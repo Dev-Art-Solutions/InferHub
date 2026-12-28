@@ -336,7 +336,7 @@ internal sealed class HubHost : IAsyncDisposable
             string? excludeConnectionId = null,
             string? capability = null,
             bool requireStreamedAttachments = false,
-            bool requireStreamedSpeech = false)
+            bool requireStreamedSpeech = false, IReadOnlySet<string>? excludeNodeIds = null)
             => new("conn-1", "node-1", "parity-node");
     }
 

@@ -122,7 +122,7 @@ public static class VideoEndpoints
             return unroutable;
         }
 
-        var record = jobs.TrySubmit(client, request, admission.Lease);
+        var record = jobs.TrySubmit(client, request, admission.Lease, ImageEndpointSupport.PriorityOf(httpContext));
 
         if (record is null)
         {

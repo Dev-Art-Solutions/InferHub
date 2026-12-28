@@ -43,7 +43,7 @@ public sealed class ShardGroupRetryTests
 
     private sealed class FleetRouter(Fleet fleet) : IRouter
     {
-        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false)
+        public RoutableNode? Route(string model, string? conversationKey = null, string? excludeConnectionId = null, string? capability = null, bool requireStreamedAttachments = false, bool requireStreamedSpeech = false, IReadOnlySet<string>? excludeNodeIds = null)
             => fleet.Serving && excludeConnectionId is null ? Head : null;
     }
 

@@ -529,7 +529,7 @@ queue is `503` + `Retry-After`, the same status and header as every other limit 
 *Recorded deviation: the queue is `ImageJobRegistry`'s own, not a path added to `RequestQueue`.*
 `RequestQueue` answers "wait for a model's fleet to free a declared concurrency slot, then 503",
 which is a different question with a different answer shape; the fairness this phase needs is "one
-image job per capable node, head-of-line". Grafting a 202 onto a class whose whole contract is a
+image job per capable node, in order" (186 D1 ended "head-of-line": a job no free node can take is stepped over). Grafting a 202 onto a class whose whole contract is a
 `QueueOutcome` enum would have made both harder to read. The pump is event-driven — it runs on every
 submission, completion, cancel and loss rather than on a timer — so a freed GPU is used in
 milliseconds instead of at the next tick.
