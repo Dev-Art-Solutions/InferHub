@@ -42,6 +42,11 @@ time per step and draws nothing). A picture behind a blocked clip, a node that j
 both ways, the order in which four jobs ran, a clip in the same queue, the metrics: 11/11 in under half a minute. The same script
 against v3.146.0 built from its tag: 5/11.
 
+## Checked on the published images
+
+`inferhub-coordinator:3.147.0` and `inferhub-node:3.147.0` carry the commit of the tag. Their application files, run as processes on
+Windows rather than in containers, passed the same script: 11/11.
+
 ## Not established
 
 - No real model was run: this version changes when a job starts, not how it is made.
