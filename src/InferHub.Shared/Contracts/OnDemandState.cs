@@ -26,4 +26,11 @@ public sealed record OnDemandState(
     /// A release is running: the card is between tenants and nobody is served until it finishes.
     [property: JsonPropertyName("switching")] bool Switching,
     /// Requests queued for a tenant that does not hold the card.
-    [property: JsonPropertyName("waiting")] int Waiting);
+    [property: JsonPropertyName("waiting")] int Waiting,
+    /// Phase 187: every tenant on the card, most recently used first. Absent when the node runs one
+    /// service at a time (<c>Node:OnDemand:BudgetMiB</c> 0), where <see cref="Holder"/> says it all.
+    [property: JsonPropertyName("holders"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Holders = null,
+    /// Phase 187: the card's size as its owner declared it. Absent with no budget.
+    [property: JsonPropertyName("budgetMiB"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? BudgetMiB = null,
+    /// Phase 187: the declared figures of the tenants on the card, added up. Absent with no budget.
+    [property: JsonPropertyName("heldMiB"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HeldMiB = null);

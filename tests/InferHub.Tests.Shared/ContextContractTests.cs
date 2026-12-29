@@ -80,6 +80,8 @@ public class ContextContractTests
         ("src/InferHub.Node/Backends/Shards/CLAUDE.md", ScopedBudget),
         // Phases 112–115. The node's file was at 1100 when a node became a unit of its own.
         ("src/InferHub.Node/Control/CLAUDE.md", ScopedBudget),
+        // Phase 187. The node's file was at 1100 when the card got a budget; 82 and 85–87 moved whole.
+        ("src/InferHub.Node/Resources/CLAUDE.md", ScopedBudget),
         ("desktop/CLAUDE.md", ScopedBudget),
         ("src/InferHub.Shared/ChatGpt/CLAUDE.md", ScopedBudget),
         ("src/InferHub.Shared/CloudMedia/CLAUDE.md", ScopedBudget),

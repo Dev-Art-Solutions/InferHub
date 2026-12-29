@@ -124,6 +124,51 @@ public sealed class OnDemandOptions
     /// during one should wait for it rather than fail.
     /// </summary>
     public int SwitchWaitSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Phase 187: the card's size in MiB, as the owner states it. <b>0 (the default) is v3.147
+    /// exactly</b>: one service at a time. Above 0, several services hold the card at once while their
+    /// declared figures (<see cref="Backend"/>, <see cref="Tools"/>) add up to no more than this; when a
+    /// newcomer does not fit, idle services are freed — the lowest <see cref="OnDemandTenantOptions.Class"/>
+    /// first, then the one used longest ago — and nothing in flight is ever stopped.
+    /// </summary>
+    public int BudgetMiB { get; set; }
+
+    /// <summary>What the inference backend (the local Ollama) takes on the card, and how much its owner wants it kept.</summary>
+    public OnDemandTenantOptions Backend { get; set; } = new();
+
+    /// <summary>The same per tool, keyed by manifest id (<c>whisper</c>, <c>diffusion</c>), never by <c>tool:</c> id.</summary>
+    public Dictionary<string, OnDemandTenantOptions> Tools { get; set; } = new(StringComparer.Ordinal);
+}
+
+/// <summary>
+/// One service's share of an on-demand card (phase 187). <b>Declared, never detected</b> (48 D1): a
+/// service with no figure takes the whole card, which is exactly what every service did before 187.
+/// </summary>
+public sealed class OnDemandTenantOptions
+{
+    /// <summary>The most this service holds on the card, in MiB. 0: the whole card.</summary>
+    public int VramMiB { get; set; }
+
+    /// <summary>
+    /// <c>interactive</c>, <c>normal</c> (default) or <c>background</c> — 126's three words, but the
+    /// service's own, not a request's: when room is needed, an idle <c>background</c> service is freed
+    /// before an idle <c>interactive</c> one.
+    /// </summary>
+    public string Class { get; set; } = "normal";
+}
+
+/// <summary>The three class words a service may be given (phase 187), ranked: a lower rank is freed first.</summary>
+public static class OnDemandClasses
+{
+    /// <summary>0 background, 1 normal, 2 interactive; -1 for anything else. Blank is <c>normal</c>.</summary>
+    public static int RankOf(string? name) => (name ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "background" => 0,
+        "" or "normal" => 1,
+        "interactive" => 2,
+        _ => -1
+    };
 }
 
 /// <summary>

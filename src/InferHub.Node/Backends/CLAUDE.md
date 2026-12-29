@@ -11,7 +11,7 @@ with pictures, per size.
 
 > **Read the root `CLAUDE.md` first, then `src/InferHub.Node/CLAUDE.md`.** That file still owns
 > `IInferenceBackend`, the dialects a backend speaks (67), the supervisor and backend health (36, 69),
-> profiles (43) and on-demand (85). The rules that bind hardest here are **rule 1** (nothing
+> profiles (43); on-demand (85) moved to `src/InferHub.Node/Resources/CLAUDE.md`. The rules that bind hardest here are **rule 1** (nothing
 > engine-specific escapes this folder) and **43 D1** (the node's config is the ceiling).
 
 **Split out in phase 95**, for 62's and 67's reason: the node's file was at 1079 of its 1100 lines,

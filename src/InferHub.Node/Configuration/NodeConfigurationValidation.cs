@@ -211,9 +211,56 @@ public sealed class NodeOptionsValidator : IValidateOptions<NodeOptions>
                 $"{NodeOptions.SectionName}:OnDemand:{nameof(OnDemandOptions.ReleaseAfterSeconds)} and {nameof(OnDemandOptions.SwitchWaitSeconds)} are seconds and cannot be negative (got {options.OnDemand.ReleaseAfterSeconds} and {options.OnDemand.SwitchWaitSeconds}).");
         }
 
+        ValidateOnDemandBudget(options.OnDemand, failures);
+
         return failures.Count == 0
             ? ValidateOptionsResult.Success
             : ValidateOptionsResult.Fail(failures);
+    }
+
+    /// <summary>
+    /// Phase 187. Every figure here is a number its owner reads back to decide what the card does, so
+    /// one that would be ignored fails startup rather than being ignored: a share with no budget, a
+    /// budget with on-demand off, a share larger than the card, a class word nobody defined.
+    /// </summary>
+    private static void ValidateOnDemandBudget(OnDemandOptions options, List<string> failures)
+    {
+        var prefix = $"{NodeOptions.SectionName}:OnDemand";
+
+        if (options.BudgetMiB < 0)
+        {
+            failures.Add($"{prefix}:BudgetMiB is the card's size in MiB and cannot be negative (got {options.BudgetMiB}).");
+            return;
+        }
+
+        var shares = new List<(string Key, OnDemandTenantOptions Share)> { ($"{prefix}:Backend", options.Backend ?? new()) };
+        shares.AddRange((options.Tools ?? new()).Select(pair => ($"{prefix}:Tools:{pair.Key}", pair.Value ?? new OnDemandTenantOptions())));
+
+        if (options.BudgetMiB > 0 && !options.Enabled)
+        {
+            failures.Add($"{prefix}:BudgetMiB is {options.BudgetMiB} but {prefix}:Enabled is false, so nothing reads it. Turn on-demand on, or remove the budget.");
+        }
+
+        foreach (var (key, share) in shares)
+        {
+            if (share.VramMiB < 0)
+            {
+                failures.Add($"{key}:VramMiB cannot be negative (got {share.VramMiB}).");
+            }
+            else if (share.VramMiB > 0 && options.BudgetMiB == 0)
+            {
+                failures.Add($"{key}:VramMiB is {share.VramMiB} but {prefix}:BudgetMiB is 0, so every service still takes the whole card. Set BudgetMiB to the card's size, or remove the figure.");
+            }
+            else if (options.BudgetMiB > 0 && share.VramMiB > options.BudgetMiB)
+            {
+                failures.Add($"{key}:VramMiB ({share.VramMiB}) is more than {prefix}:BudgetMiB ({options.BudgetMiB}); a service that cannot fit on the card can never start.");
+            }
+
+            if (OnDemandClasses.RankOf(share.Class) < 0)
+            {
+                failures.Add($"{key}:Class '{share.Class}' is not one of interactive, normal, background.");
+            }
+        }
     }
 
     /// <summary>Phase 82. Percentages are checked; the platform gap (GPU on Windows, hard cap

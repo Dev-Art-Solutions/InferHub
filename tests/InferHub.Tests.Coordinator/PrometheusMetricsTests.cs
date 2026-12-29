@@ -370,6 +370,39 @@ public class PrometheusMetricsTests
         Assert.False(quiet.Help.ContainsKey("inferhub_node_gpu_holder"));
     }
 
+    /// <summary>
+    /// 187: a budgeted card has one holder sample per service on it, and its two declared figures; an
+    /// unbudgeted one keeps exactly 86's single sample and emits no figure.
+    /// </summary>
+    [Fact]
+    public void ABudgetedCardEmitsEveryServiceOnItAndItsFigures()
+    {
+        var now = DateTimeOffset.UtcNow;
+
+        var scrape = SampleScrape() with
+        {
+            Nodes =
+            [
+                Node("gpu-1", now, health: null) with
+                {
+                    OnDemand = new OnDemandState("tool:whisper", ["transcribe", "chat"], false, 0, ["tool:whisper", "ollama"], 24_000, 11_000)
+                },
+                Node("gpu-2", now, health: null) with { OnDemand = new OnDemandState("ollama", ["chat"], false, 0) }
+            ]
+        };
+
+        var parsed = Exposition.Parse(PrometheusFormatter.Format(scrape));
+        var holders = parsed.Samples
+            .Where(s => s.Name == "inferhub_node_gpu_holder")
+            .Select(s => (s.Labels["node"], s.Labels["holder"]))
+            .ToArray();
+
+        Assert.Equal([("gpu-1", "tool:whisper"), ("gpu-1", "ollama"), ("gpu-2", "ollama")], holders);
+        Assert.Equal(24_000d, Assert.Single(parsed.Samples, s => s.Name == "inferhub_node_gpu_budget_mib").Value);
+        var held = Assert.Single(parsed.Samples, s => s.Name == "inferhub_node_gpu_held_mib");
+        Assert.Equal(("gpu-1", 11_000d), (held.Labels["node"], held.Value));
+    }
+
     private static NodeSnapshot Node(string nodeId, DateTimeOffset now, BackendHealth? health)
         => new(
             $"conn-{nodeId}",

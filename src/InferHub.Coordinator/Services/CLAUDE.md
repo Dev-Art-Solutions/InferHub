@@ -18,7 +18,7 @@ its 1100-line budget — 62 D6, 67 D6, 69 D8 and 81 a fifth time, with phases 86
 
 ## Decisions recorded here
 
-### Phase 86 (the router prefers a node whose card needs no switch) — the node's half is in `src/InferHub.Node/CLAUDE.md`, phase 85's block
+### Phase 86 (the router prefers a node whose card needs no switch) — the node's half is in `src/InferHub.Node/Resources/CLAUDE.md`, phase 85's block
 
 `Heartbeat.OnDemand` (`OnDemandState`: holder, `warmFor` capability kinds, switching, waiting) is
 stored on `NodeRegistryEntry` and handed to the router **on `RoutableNode`** — `FindNodesWithModel`

@@ -684,8 +684,11 @@ public sealed class NodeRegistry : INodeRegistry
             return before is not null || after is not null;
         }
 
+        // Phase 187: on a budgeted card a tenant can arrive beside the holder, which is a transition
+        // even though the most recently used one did not change.
         return !string.Equals(before.Holder, after.Holder, StringComparison.Ordinal)
-            || before.Switching != after.Switching;
+            || before.Switching != after.Switching
+            || !(before.Holders ?? []).SequenceEqual(after.Holders ?? [], StringComparer.Ordinal);
     }
 
     internal static bool ModelNamesMatch(string candidate, string requested)

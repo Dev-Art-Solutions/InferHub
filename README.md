@@ -258,6 +258,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 181 | [Ends at home: your own machine keeps the text](#ends-at-home-your-own-machine-keeps-the-text-v3142) — `ShardGroups:<name>:HomeLayers`: a community group's first and last layers and the output run on your own node; we attacked the middle and every token came back, so it is capacity, not privacy (done) | `v3.142.0` |
 | 182 | [Signed statements: one line per period, a proof per account](#signed-statements-one-line-per-period-a-proof-per-account-v3143) — `Community:Statements`: when a period ends the coordinator signs its whole book — the last entry, its hash and a tree over every balance — and each account proves its own line; `POST /api/admin/community/withdraw` writes a payout back; 175–181 checked again on the published images (done) | `v3.143.0` |
 | 186 | [A queue for pictures and clips that knows what is urgent](#the-queue-is-in-order-and-one-blocked-job-does-not-stop-it) — a job no free machine can take no longer stops the ones behind it, every free machine is used, and with `Priority:Enabled` pictures and clips go in class order (done) | `v3.147.0` |
+| 187 | [Several services on one card, freed by need](#several-services-on-one-card-freed-by-need-v3148) — `Node:OnDemand:BudgetMiB` and a figure per service: they stay side by side while they fit, and the idle one with the lowest class and the oldest use goes first (done) | `v3.148.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -3481,6 +3482,43 @@ node's `onDemand` state, the console shows `gpu <holder>` / `gpu free` / `gpu sw
 `inferhub_node_gpu_holder{node,holder}` is on `/metrics`. The coordinator never tells a node to take
 or give back its card — that stays the node operator's decision. There is no new setting.
 
+### Several services on one card, freed by need (v3.148+)
+
+One at a time is the safe default and the wasteful one on a big card: Whisper (about 2 GB) unloads a
+9 GB chat model, and the next message loads it again. Tell the node how big the card is and what each
+service takes, and they stay side by side while they fit:
+
+```json
+"Node": {
+  "OnDemand": {
+    "Enabled": true,
+    "BudgetMiB": 24000,
+    "Backend": { "VramMiB": 9000, "Class": "interactive" },
+    "Tools": {
+      "whisper":   { "VramMiB": 2500,  "Class": "interactive" },
+      "diffusion": { "VramMiB": 18500, "Class": "background" }
+    }
+  }
+}
+```
+
+- **Nothing is measured.** The figures are yours (`Backend` is the local Ollama with the models this
+  node loads; `Tools` is keyed by manifest id). A service with no figure takes the whole card, which is
+  exactly what every service did before. `BudgetMiB` 0, the default, is v3.147 unchanged.
+- **When a newcomer does not fit, idle services go**: the lowest `Class` first (`background`, then
+  `normal`, then `interactive` — the service's own, not a request's), then the one used longest ago, and
+  only as many as it takes. A picture that needs 6 GB beside a busy 8 GB clip and an idle 1 GB voice
+  waits for the clip; the voice keeps its weights, because freeing it would not have been enough.
+- **Nothing running is stopped**, and first come, first served still holds: once something waits for
+  room, a smaller service that would fit queues behind it, or a stream of small jobs would starve it.
+- A figure nothing would read fails startup: a figure with `BudgetMiB` 0, a figure larger than the
+  card, `BudgetMiB` with on-demand off, a class word other than those three.
+- `/api/status` shows every service on the card (`onDemand.holders`) and the figures (`budgetMiB`,
+  `heldMiB`); `/metrics` has one `inferhub_node_gpu_holder` per service, plus
+  `inferhub_node_gpu_budget_mib` and `inferhub_node_gpu_held_mib`. The coordinator prefers a node that
+  already holds what a request needs, as before; it does not yet prefer a node with room over one that
+  would have to free something.
+
 **On a single card, the `:all` image is the easy way in (v3.52+).** It holds everything
 `:tools` and `:diffusion` hold (Ollama, Whisper, Piper, the reranker and every diffusion recipe) in
 one node, and it ships with `Node:OnDemand:Enabled=true`. It is the only image that turns this on.
@@ -6559,6 +6597,9 @@ usual (`Coordinator__EnrollmentSecret`, `Node__Name`, etc.).
 | `Node:OnDemand:Enabled` | `false` | v3.50. **One GPU service at a time**, for a card that is also your desktop GPU. Ollama and each tool take the card in turn; the holder is released (models unloaded, worker processes stopped) before the next one starts. See [A card that is also your desktop GPU](#a-card-that-is-also-your-desktop-gpu-v350). |
 | `Node:OnDemand:ReleaseAfterSeconds` | `30` | v3.50. How long a service keeps the card after its last request. `0` releases the moment it ends. |
 | `Node:OnDemand:SwitchWaitSeconds` | `300` | v3.50. How long a request waits for another service to finish with the card before a `503` + `Retry-After`. |
+| `Node:OnDemand:BudgetMiB` | `0` | **v3.148+**. The card's size in MiB, as you state it. `0` is one service at a time; above it, services stay side by side while their figures fit. See [Several services on one card](#several-services-on-one-card-freed-by-need-v3148). |
+| `Node:OnDemand:Backend:VramMiB` / `:Class` | `0` / `normal` | v3.148+. What the local Ollama takes with this node's models, and how much you want it kept (`interactive` · `normal` · `background`). `0` is the whole card. |
+| `Node:OnDemand:Tools:<manifest id>:VramMiB` / `:Class` | — | v3.148+. The same per tool, e.g. `Node__OnDemand__Tools__whisper__VramMiB=2500`. |
 | `Backend:Type` | `ollama` | Inference backend selector: `ollama` or `openai`, and since v3.35 `openrouter`, `anthropic` or `gemini`. See [Inference backends](#inference-backends). |
 | `Ollama:Endpoint` | `http://localhost:11434/` | Local Ollama URL (absolute http/https). Used when `Backend:Type=ollama`. |
 | `Ollama:RequestTimeout` | `00:05:00` | Timeout for a single Ollama call. Matches the coordinator's `Dispatcher:TimeoutSeconds`; raise it for very large models whose cold load is slow. |

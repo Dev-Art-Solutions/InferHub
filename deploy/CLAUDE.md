@@ -186,4 +186,4 @@ process and kills leftovers. Why the answers live in `%ProgramData%` and who may
 - What runs inside them: `src/InferHub.Coordinator/CLAUDE.md`, `src/InferHub.Node/CLAUDE.md`
 - The workers in `:tools` and `:diffusion`: `python/CLAUDE.md`
 - The bundled-image decisions in full: `src/InferHub.Node/CLAUDE.md` (phase 39, 42 D3, 46 D9); 87's are above
-- What `:all` turns on: `src/InferHub.Node/CLAUDE.md`'s phase-85 block (`Node:OnDemand`)
+- What `:all` turns on: `src/InferHub.Node/Resources/CLAUDE.md`'s phase-85 block (`Node:OnDemand`)

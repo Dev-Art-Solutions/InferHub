@@ -732,8 +732,38 @@ public static class PrometheusFormatter
                 foreach (var node in onDemand)
                 {
                     var state = node.OnDemand!;
+
+                    // Phase 187: a budgeted card has a sample per tenant on it, the same label each.
+                    if (state.Holders is { Count: > 0 } several && !state.Switching)
+                    {
+                        foreach (var tenant in several)
+                        {
+                            Sample(builder, "inferhub_node_gpu_holder", [("node", node.NodeId), ("holder", tenant)], 1);
+                        }
+
+                        continue;
+                    }
+
                     var holder = state.Switching ? "switching" : state.Holder ?? "none";
                     Sample(builder, "inferhub_node_gpu_holder", [("node", node.NodeId), ("holder", holder)], 1);
+                }
+
+                // Phase 187: only a budgeted card has figures, and they are its owner's, not a reading.
+                var budgeted = onDemand.Where(node => node.OnDemand!.BudgetMiB is not null).ToArray();
+
+                if (budgeted.Length > 0)
+                {
+                    Header(builder, "inferhub_node_gpu_budget_mib", "gauge", "An on-demand node's card size as its owner declared it (Node:OnDemand:BudgetMiB).");
+                    foreach (var node in budgeted)
+                    {
+                        Sample(builder, "inferhub_node_gpu_budget_mib", [("node", node.NodeId)], node.OnDemand!.BudgetMiB!.Value);
+                    }
+
+                    Header(builder, "inferhub_node_gpu_held_mib", "gauge", "The declared figures of the services on an on-demand node's card, added up.");
+                    foreach (var node in budgeted)
+                    {
+                        Sample(builder, "inferhub_node_gpu_held_mib", [("node", node.NodeId)], node.OnDemand!.HeldMiB ?? 0);
+                    }
                 }
             }
         }
