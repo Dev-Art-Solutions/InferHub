@@ -49,7 +49,10 @@ service at a time. Killing the node left no worker process behind.
 
 ## Checked on the published images
 
-See the section added after the images were built.
+`inferhub-node:3.148.0` and `inferhub-coordinator:3.148.0` carry the commit of the tag (c94a9fe). The node's application files, run
+as a process on Windows rather than in a container, passed the same script: 6/6, the same releases in the same order in its log,
+speech and picture the only workers left, and none left after the node was killed. The coordinator's half (the holder set waking
+the console, the per-service metric and the two figures) was checked by tests, not against the published coordinator.
 
 ## Not established
 
