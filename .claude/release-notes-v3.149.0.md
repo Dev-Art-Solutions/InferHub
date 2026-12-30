@@ -72,7 +72,21 @@ named in a JSON body (`400`, `param: input_reference`).
 
 ## Checked on the published image
 
-PUBLISHED_SECTION
+`ghcr.io/dev-art-solutions/inferhub-node:3.149.0-diffusion`, revision label `2465002` (this release's commit), pulled
+and run as a solo node on the same 3090 Ti with the image's own recipes. It carries `diffusers` 0.44.0, `transformers`
+5.27.1, `torch` 2.9.1 and `torchvision` 0.24.1, and offered all five recipes whose weights were on the box: `sd15`,
+`sdxl-turbo`, `kandinsky6-lite`, `wan-t2v-1.3b`, `wan2.2-ti2v-5b`.
+
+| | Result | Wall | Peak on the card |
+|---|---|---|---|
+| `sd15`, 512×512 | a lighthouse on rocks at sunset, as asked; looked at | 18 s with the load | — |
+| `sdxl-turbo`, 512×512 | the same prompt, an oil-painted lighthouse; looked at | 46 s with the load | — |
+| `kandinsky6-lite`, from the dragon picture, another seed | 121 frames, 864×480, AAC 44.1 kHz mono (mean −34.1 dB, max −17.5 dB). Frame 0 is the picture; the dragon spreads its wings and lowers its head, then the camera follows it down to the stream, more movement than was asked for, the same dragon throughout | 413 s (load 13 s, generate 395 s) | 21 607 MiB, with about 10 GB held before it started, partly the two picture models |
+| `wan2.2-ti2v-5b`, from the dragon picture, seed 188 | **byte for byte the file the source build made** | 1 171 s | 21 233 MiB |
+| `wan-t2v-1.3b`, seed 424242 | **byte for byte the file the source build made** | 402 s (generate 303 s) | 18 027 MiB |
+
+All eight images of the release built, including `:all`, which would not have before (above); `:all` and `:tools`
+import `sentence_transformers` at build time.
 
 ## Not established
 
@@ -82,6 +96,9 @@ PUBLISHED_SECTION
   not run on `transformers` 5 here; their weights are not on this box. Their pipelines are in the image and the image asserts every
   class a recipe names, but a model that fails at request time would not be caught by that.
 - The 2–4 second lengths these models could make were not offered, because nobody watched them.
+- The reranker was not run from the published `:tools` image: pulling it broke twice on this machine's Docker
+  (`unexpected EOF`). It was run on the same library versions inside the `:diffusion` image, and `:tools` and `:all`
+  import it at build time, which is all that is known about those two images.
 - Rerank scores against v3.148's: the order was checked on the new library, not the numbers against the old one. A
   caller that compares raw scores across a release (rather than ranking with them) may see a different scale.
 - Speed on a second machine. Other programs held 0.7–3 GB of the card during these runs; each peak above includes it.
