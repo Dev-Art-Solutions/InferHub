@@ -1,0 +1,30 @@
+{
+  "id": "wan2.2-ti2v-5b",
+  "notes": "Phase 188, 720p on one 24 GB card. Read out of the pinned diffusers==0.44.0 wheel and the repo's own configs: (a) ONE SET OF WEIGHTS, TWO PIPELINES: model_index names WanPipeline (text to clip) and the same components serve WanImageToVideoPipeline, which the worker builds over the same loaded modules when a picture arrives (animatePipeline) - no second copy on the card, and NOT with from_pipe, which re-casts every module to float32 and filled the card at step 0. (b) THE VAE LOADS IN FLOAT32 under a bfloat16 transformer, as the 2.1 recipes and upstream's own example do (57 D1). (c) A HIGH-COMPRESSION VAE: 16x spatial and 4x temporal with a patch of 2, so sides divide by 32; 1280x704 is the model's 720p and 121 frames at its trained 24 fps is 5.04 s. (d) flow_shift 5.0 is already in scheduler_config.json, the 720p value, so no schedulerFlowShift is set. (e) THE ENCODER IS UMT5-XXL again, about 11 GB at bf16 beside a 10 GB transformer; with the decode of a 720p clip that is more than 24 GB, which is why the model card says 24 GB WITH OFFLOAD and this recipe sets cpuOffload. 34 GB on disk. vramMiB IS MEASURED (phase 188): on a 3090 Ti with cpuOffload and vaeTiling on, a clip from a picture peaked at 21116 MiB over a baseline of 701 MiB held by other processes (about 20400 MiB of its own), and a clip from text at 20171 MiB over about 3000 MiB (about 17200 MiB); 21000 is the larger plus a small margin. Each clip took about 1150 s: a 51-57 s load, then 50 steps at about 22 s each with the decode.",
+  "media": "video",
+  "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+  "revision": "b8fff7315c768468a5333511427288870b2e9635",
+  "pipeline": "WanPipeline",
+  "animatePipeline": "WanImageToVideoPipeline",
+  "vaeClass": "AutoencoderKLWan",
+  "license": {
+    "id": "Apache-2.0",
+    "permissive": true,
+    "url": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+  },
+  "operations": ["generate", "animate"],
+  "defaults": { "steps": 50, "guidance": 5.0, "size": "1280x704", "seconds": 5 },
+  "sizes": ["1280x704", "704x1280"],
+  "fps": 24,
+  "durations": [
+    { "seconds": 5, "frames": 121 }
+  ],
+  "maxSteps": 50,
+  "cpuOffload": true,
+  "vramMiB": 21000,
+  "vaeTiling": true,
+  "dtype": "bfloat16",
+  "vaeDtype": "float32",
+  "quantization": "none",
+  "cpuViable": false
+}

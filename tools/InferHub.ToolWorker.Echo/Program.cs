@@ -1160,6 +1160,35 @@ async Task HandleVideoAsync(string? id, JsonElement payload, JsonElement frame, 
         return;
     }
 
+    // Phase 188: a clip from a picture. The worker is the first thing that opens the bytes (46 D6), so this is
+    // where a test proves the picture crossed the mesh: a PNG is accepted, anything else is the worker's refusal.
+    if (payload.ValueKind is JsonValueKind.Object
+        && payload.TryGetProperty("has_image", out var hasImage)
+        && hasImage.ValueKind is JsonValueKind.True)
+    {
+        var picturePath = frame.TryGetProperty("files", out var attached) && attached.ValueKind is JsonValueKind.Array
+            ? attached.EnumerateArray()
+                .Where(file => file.TryGetProperty("name", out var n) && n.GetString() == "image")
+                .Select(file => file.GetProperty("path").GetString())
+                .FirstOrDefault()
+            : null;
+
+        if (picturePath is null || Png.ReadHeader(await File.ReadAllBytesAsync(picturePath, cancellationToken)) is null)
+        {
+            Send(new
+            {
+                type = "error",
+                id,
+                code = "invalid_request",
+                message = picturePath is null
+                    ? "has_image is set but no 'image' attachment arrived"
+                    : "the 'image' attachment is not a picture this worker can open"
+            });
+
+            return;
+        }
+    }
+
     var frames = offered[match].Frames;
     var steps = Number(payload, "steps") ?? 30;
     var seed = payload.ValueKind is JsonValueKind.Object

@@ -733,7 +733,9 @@ invalid video size. Parsing a video size through `ImageSize.TryParse` would move
 seconds to frame counts because a latent video pipeline puts frames on a **4k+1** grid, so 81 frames
 at 16 fps is 5.0625 s while OpenAI's `seconds` is a small integer — the label names an offer and the
 **response reports the measurement**. An unoffered value is refused naming the list, never rounded
-(49 D3).
+(49 D3). **Phase 188:** the same parser reads a multipart body, so OpenAI's `input_reference` (the picture a clip
+starts from) travels as the `image` attachment with `has_image: true`; a picture named in a JSON body is a 400. The
+decisions are in `python/CLAUDE.md`, phase 188.
 
 **D4 — Two units on one job, and the quota is the one the card actually spends.**
 `UsageUnitKinds.VideoSeconds` joins `MegapixelSteps` rather than replacing it — phase 42's audio

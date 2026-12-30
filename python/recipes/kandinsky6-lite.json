@@ -1,0 +1,30 @@
+{
+  "id": "kandinsky6-lite",
+  "notes": "Phase 188, the first recipe with sound and the first that starts from a picture. Read out of the pinned diffusers==0.44.0 wheel and the repo's own configs: (a) ONE PIPELINE FOR BOTH: Kandinsky6TI2VAPipeline takes image= for a clip that starts from a picture, so there is no animatePipeline. (b) DISTILLED TO GUIDANCE 1.0 AND 10 STEPS: the PiFlow scheduler raises at any other guidance, so fixedGuidance refuses it before the load, and with guidance 1.0 there is no unconditional pass for a negative prompt to steer (negativePrompt false). (c) THE SOUND IS A MONO WAVEFORM at the audio VAE's 44.1 kHz, sized from frame_rate, which the worker passes as the trained 24. (d) THE TEXT ENCODER IS LARGER THAN THE MODEL: Qwen2.5-VL at 16.6 GB beside a 6.4 GB transformer, a 1 GB video VAE, a 1.7 GB audio VAE and a 0.5 GB vocoder, 26.7 GB on disk; they do not fit a 24 GB card together, hence cpuOffload. (e) 121 FRAMES IS 5.04 s at 24 fps (HunyuanVideo VAE, temporal factor 4), and sides divide by 16 (VAE 8 x patch 2). Only the duration and sizes that were run and watched here are offered. vramMiB IS MEASURED (phase 188): on a 3090 Ti, with cpuOffload and vaeTiling on, the card peaked at 23744 MiB on a cold clip and 23315 MiB warm, over a baseline of about 3000 MiB held by other processes, so the model's own peak is about 20700 MiB and 21000 is that plus a small margin. The first clip after a load took 675 s (207 s before the first step, 346 s of decode); the next took 256 s (40 s, 10 steps of 14 s, 82 s).",
+  "media": "video",
+  "repo": "kandinskylab/Kandinsky-6.0-Lite-distill-5s-Diffusers",
+  "revision": "4c487e8b4aeeb9059e5a77905aa2ddb59ec28f81",
+  "pipeline": "Kandinsky6TI2VAPipeline",
+  "license": {
+    "id": "MIT",
+    "permissive": true,
+    "url": "https://huggingface.co/kandinskylab/Kandinsky-6.0-Lite-distill-5s-Diffusers"
+  },
+  "operations": ["generate", "animate"],
+  "defaults": { "steps": 10, "guidance": 1.0, "size": "864x480", "seconds": 5 },
+  "sizes": ["864x480", "480x864"],
+  "fps": 24,
+  "durations": [
+    { "seconds": 5, "frames": 121 }
+  ],
+  "maxSteps": 16,
+  "fixedGuidance": 1.0,
+  "negativePrompt": false,
+  "audio": true,
+  "cpuOffload": true,
+  "vramMiB": 21000,
+  "vaeTiling": true,
+  "dtype": "bfloat16",
+  "quantization": "none",
+  "cpuViable": false
+}

@@ -25,6 +25,8 @@ is for.
 | `wan-t2v-1.3b` | 1.3B DiT + **11B text encoder** | 30 | ~15.5 GB, bf16 | Apache-2.0 | generate (**video**) | yes — 480p, 2–5 s, ~29 GB to download |
 | `wan-t2v-14b-720p` | 14B DiT + the same encoder | 30 | **~24 GB at nf4** (~50 GB at bf16) | Apache-2.0 | generate (**video**) | **not on a 24 GB card** — 720p, 2–5 s, ~75 GB to download |
 | `cogvideox-2b` | 1.6B DiT + 4.7B T5 | 50 | ~16 GB, fp16 | Apache-2.0 | generate (**video**) | yes — 720×480, **8 fps**, one 6 s offer, ~13 GB to download |
+| `kandinsky6-lite` | 3B DiT + **Qwen2.5-VL 7B encoder** + a sound decoder | **10** | ~21 GB measured, encoder off the card | MIT | generate, **animate** (**video with sound**) | yes — 864×480, 24 fps, one 5 s offer, guidance 1.0 only, ~27 GB to download |
+| `wan2.2-ti2v-5b` | 5B DiT + UMT5 encoder | 50 | ~21 GB measured, encoder off the card | Apache-2.0 | generate, **animate** (**video**) | yes — **1280×704**, 24 fps, one 5 s offer, ~34 GB to download |
 | `lcm-dreamshaper` | 0.9B UNet (an LCM of Dreamshaper 7 / SD 1.5) | **4** | ~3.5 GB, fp16 | CreativeML OpenRAIL-M (inherited; the repo says MIT) | generate, **edit (no mask), variation** | yes — **CPU-viable**, no negative prompt, ~4.3 GB to download |
 
 **`wan-t2v-14b-720p` is the first recipe this project ships that does not fit a 24 GB card**, and
@@ -426,6 +428,17 @@ and needs no second entry in the residency budget.
 editable recipe. It matters for the bill as well as the picture: `diffusers` enters the schedule at
 `int(steps × strength)`, so 30 steps at 0.6 denoises for 18 — and 18 is what the result frame
 reports and what the fleet meters, because metering the asked-for 30 would bill for work nobody did.
+
+### `animate`, `animatePipeline`, `audio`, `cpuOffload`, `fixedGuidance` (phase 188)
+
+`animate` in `operations` lets a video recipe start a clip from a picture (`input_reference` on
+`POST /v1/videos`). `animatePipeline` names the class to derive over the loaded weights with
+`from_pipe` (`WanImageToVideoPipeline` for Wan 2.2); absent, the recipe's own pipeline takes
+`image=`. `"audio": true` says the model makes sound; the worker lays it over the clip as AAC and
+fails the job if the pipeline made none. `cpuOffload` keeps the components that are not working off
+the card (`enable_model_cpu_offload`) — `vramMiB` is then the peak **measured with it on**.
+`fixedGuidance` is for a distilled model that runs at one guidance only: any other is refused before
+the load.
 
 ### An LCM edits without a mask, and runs every step it is given (phase 92)
 

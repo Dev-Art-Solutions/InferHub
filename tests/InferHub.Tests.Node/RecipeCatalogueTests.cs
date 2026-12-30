@@ -284,8 +284,8 @@ public class RecipeCatalogueTests : IDisposable
 
         Assert.Equal(
             [
-                "cogvideox-2b", "flux-schnell", "lcm-dreamshaper", "qwen-360", "qwen-image", "sd15",
-                "sd35-medium", "sdxl", "sdxl-turbo", "wan-t2v-1.3b", "wan-t2v-14b-720p"
+                "cogvideox-2b", "flux-schnell", "kandinsky6-lite", "lcm-dreamshaper", "qwen-360", "qwen-image", "sd15",
+                "sd35-medium", "sdxl", "sdxl-turbo", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan2.2-ti2v-5b"
             ],
             shipped.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray());
 
@@ -298,11 +298,16 @@ public class RecipeCatalogueTests : IDisposable
         Assert.Equal("nf4", shipped["qwen-image"].Quantization);
         Assert.Equal("nf4", shipped["qwen-360"].Quantization);
 
-        // The three video recipes are in the SAME catalogue and therefore behind the same two gates.
+        // The five video recipes are in the SAME catalogue and therefore behind the same two gates.
+        // Phase 188's two are permissive (MIT, Apache-2.0) and unquantized: they fit by offload, not nf4.
         Assert.True(shipped["wan-t2v-1.3b"].Permissive);
         Assert.Equal("none", shipped["wan-t2v-1.3b"].Quantization);
+        Assert.True(shipped["kandinsky6-lite"].Permissive);
+        Assert.True(shipped["wan2.2-ti2v-5b"].Permissive);
+        Assert.Equal("none", shipped["kandinsky6-lite"].Quantization);
+        Assert.Equal("none", shipped["wan2.2-ti2v-5b"].Quantization);
         Assert.Equal(
-            ["cogvideox-2b", "wan-t2v-1.3b", "wan-t2v-14b-720p"],
+            ["cogvideox-2b", "kandinsky6-lite", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan2.2-ti2v-5b"],
             shipped.Values.Where(r => r.IsVideo).Select(r => r.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray());
 
         // PHASE 58, D6 — the first recipe this project ships that does NOT fit a 24 GB card, named

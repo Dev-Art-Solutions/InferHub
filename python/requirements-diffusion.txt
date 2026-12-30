@@ -40,14 +40,28 @@
 # The pipelines. `diffusers` is the whole client surface this worker uses; `transformers` is what
 # loads the text encoders (CLIP for both recipes here), and `accelerate` is what `from_pretrained`
 # wants for device placement.
-diffusers==0.36.0
-transformers==4.57.1
-accelerate==1.11.0
-safetensors==0.6.2
+#
+# PHASE 188 MOVED ALL FOUR TOGETHER, and that is the only way they move (188 D1). `diffusers` 0.44 is
+# the first pin with Kandinsky6TI2VAPipeline, the MMAudio sound decoder and the Wan 2.2 VAE; it needs
+# huggingface-hub>=1.32 and safetensors>=0.8, and transformers 4.57 caps the hub below 1.0 — so
+# transformers goes to 5, and peft/accelerate/bitsandbytes follow it. torch stays: 2.9.1 satisfies
+# every one of them (>=2.6), and an engine bump nobody needed is a second variable in the same release.
+# Every recipe that shipped before this bump is rendered again on the published image before the
+# release says anything about it.
+diffusers==0.44.0
+transformers==5.27.1
+accelerate==1.16.0
+safetensors==0.8.0
 
 # The engine. Pinned to a CUDA build; the same wheel runs on a CPU and says so on its first line
 # (phase-39 D6), which is the whole reason that log line exists.
 torch==2.9.1
+
+# PHASE 188, FOUND BY RUNNING IT: Kandinsky 6's text encoder is Qwen2.5-VL, and transformers loads its
+# processor through Qwen2VLVideoProcessor, which raises "requires the Torchvision library" — during the
+# background prove, so the recipe simply never became offerable. The torchvision release built against
+# the torch above, and asserted at build time in Dockerfile.diffusion beside torch itself.
+torchvision==0.24.1
 
 # PIL is what actually writes the PNG. diffusers pulls it in anyway; it is named here because this
 # worker calls `Image.save` directly and an unnamed dependency you call directly is one that
@@ -58,7 +72,7 @@ pillow==11.3.0
 # says nf4 or int8 and the worker applies it to the components the recipe names — for Qwen-Image
 # that is the text encoder as well as the transformer, because an 8.3B encoder left at bf16 is the
 # difference between fitting on a 24 GB card and not.
-bitsandbytes==0.48.1
+bitsandbytes==0.51.0
 
 # FLUX's second text encoder is T5, and SD 3.5's third one is T5-XXL. `transformers` loads their
 # tokenizers through `sentencepiece`, which it does NOT pull in itself, and `protobuf` is what the
@@ -97,4 +111,4 @@ imageio-ffmpeg==0.6.0
 # same reason those are: an import that only fails on somebody's first real request is the v3.10.0
 # class of bug this image has now shipped three times.
 ftfy==6.3.1
-peft==0.17.1
+peft==0.22.0

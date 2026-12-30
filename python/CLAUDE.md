@@ -859,3 +859,45 @@ fallback never ran, the first request failed naming `cublas64_12.dll` and the se
 library until the hub's deadline. The silence makes the runtime load where the fallback catches it.
 **Rejected: catching per request and reloading** — the second call hangs, so there is no second
 catch. Costs one short encode on a first load on a working card.
+
+### Phase 188 (a new video catalogue: a clip from a picture, a clip with sound, 720p on one card) — also load-bearing
+
+**D1 — The pins move together, and every recipe already shipped is rendered again.** `diffusers` 0.44.0 is the first
+pin with `Kandinsky6TI2VAPipeline`, the MMAudio sound decoder and the Wan 2.2 VAE. It needs `huggingface-hub>=1.32`
+and `safetensors>=0.8`, and `transformers` 4.57 caps the hub below 1.0 — so `transformers` went to 5 and `peft`,
+`accelerate` and `bitsandbytes` followed. `torch` stayed at 2.9.1: everything asks for `>=2.6`, and an engine bump
+nobody needed is a second variable in the same release. **Rejected: a second venv or a second image for the new
+models** — two copies of 46 D9's image, and the old recipes would never be checked against the new libraries. The
+track said 0.43; 0.44 was current the day the phase started and carries the same pipelines.
+
+**D2 — A picture in is OpenAI's `input_reference`, on the route that exists.** `POST /v1/videos` reads JSON as before
+and multipart when the body is a form; both go through one parser in `VideoRequests.cs`, so a hub and a solo node
+refuse identically (57 D7). The part travels as `image` (42 D5) and the payload says `has_image: true` — said, not
+inferred from a file count, as an edit's `has_mask` is. A picture named in a JSON body is a 400 naming
+`input_reference`, not dropped: a clip that started somewhere else would read as a model that cannot follow one. A
+cloud video route refuses a picture for the same reason. **Rejected: a route of our own, and a kind `video-image`** —
+a picture is an input to the `video` kind; 189's `video-edit` is a kind because a *clip* goes in.
+
+**D3 — `animate` is an operation; `animatePipeline` names the class derived over the loaded one.** Wan 2.2's one set of
+weights serves `WanPipeline` and `WanImageToVideoPipeline`, so the second is derived over the loaded components, as
+50 D1's edits are — no second copy on the card. Kandinsky 6 takes `image=` on its own pipeline. The worker
+centre-crops the picture to the clip's aspect before the pipeline resizes it: a pipeline stretches without asking,
+and a stretched face is not an error. The picture is read and cropped **before** the load, so a file that is not a
+picture costs nothing but the refusal.
+**Not `from_pipe` (found by running it):** diffusers 0.44's `from_pipe` ends with `.to(dtype=...)`, float32 by
+default — it cast Wan 2.2's bf16 transformer to fp32 and the job sat at step 0 on a full card. `derive_pipeline`
+builds the class from the same modules and config (`expand_timesteps`) and never casts.
+
+**D4 — Sound is laid over the picture by the ffmpeg 57 D2 already pinned.** `diffusers.utils.encode_video` imports
+PyAV, a second encoder beside the static one. The worker writes the mono waveform as 16-bit WAV with the standard
+library (clipped, not scaled) and runs `-c:v copy -c:a aac -shortest`. A recipe says `"audio": true`; a pipeline that
+returns no waveform for it fails the job — the caller chose that model for its sound.
+
+**D5 — `cpuOffload` is the second declared exception to resident weights** (41 D4 / 48 D2; quantized recipes were
+the first). Kandinsky 6's Qwen2.5-VL encoder (16.6 GB) and transformer (6.4 GB), and Wan 2.2's UMT5 (11 GB) and 5B
+transformer at 720p, do not fit a 24 GB card together. The encoder runs once per clip. `vramMiB` is the peak
+**measured with offload on**. **Rejected: nf4 on the encoders** — it changes what the prompt means to the model, and
+nobody here has measured how much.
+
+**`fixedGuidance`** refuses any other guidance before the load: Kandinsky's PiFlow scheduler raises at anything but
+1.0, after the weights are in.

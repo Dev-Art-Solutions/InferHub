@@ -4013,15 +4013,30 @@
       return;
     }
 
-    const body = { model, prompt };
-    if (size) body.size = size;
-    if (seconds) body.seconds = Number(seconds);
+    // v3.149 (phase 188): a picture to start from goes as OpenAI's own multipart field, input_reference.
+    // Without one the request is the JSON it always was.
+    const picture = document.getElementById("video-picture")?.files?.[0];
+    let res;
 
-    const res = await imageFetch("/v1/videos", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    });
+    if (picture) {
+      const form = new FormData();
+      form.append("model", model);
+      form.append("prompt", prompt);
+      if (size) form.append("size", size);
+      if (seconds) form.append("seconds", seconds);
+      form.append("input_reference", picture);
+      res = await imageFetch("/v1/videos", { method: "POST", body: form });
+    } else {
+      const body = { model, prompt };
+      if (size) body.size = size;
+      if (seconds) body.seconds = Number(seconds);
+
+      res = await imageFetch("/v1/videos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+    }
 
     if (!res) return;
 

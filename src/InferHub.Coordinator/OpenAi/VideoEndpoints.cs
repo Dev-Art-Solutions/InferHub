@@ -80,24 +80,11 @@ public static class VideoEndpoints
         INodeRegistry registry,
         CancellationToken cancellationToken)
     {
-        using var reader = new StreamReader(httpContext.Request.Body);
-        var raw = await reader.ReadToEndAsync(cancellationToken);
+        var (request, refusal) = await VideoEdge.ReadAsync(httpContext, cancellationToken);
 
-        if (string.IsNullOrWhiteSpace(raw))
+        if (refusal is not null)
         {
-            return Error(400, "request body is required", OpenAiErrorTypes.InvalidRequest);
-        }
-
-        var request = VideoGenerationRequest.TryParse(
-            raw,
-            name => httpContext.Request.Headers.TryGetValue(name, out var values) ? values.ToString() : null,
-            VideoEdge.Limits(httpContext),
-            out var invalid,
-            out var invalidParam);
-
-        if (request is null)
-        {
-            return Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam);
+            return refusal;
         }
 
         var client = BearerApiKeyMiddleware.ClientOf(httpContext);
@@ -109,7 +96,7 @@ public static class VideoEndpoints
         // And seconds beside it, because the meter has reported both since phase 57 and only one of
         // them was ever a gate (59 D3). Both are checked; whichever is exhausted names itself.
         var admission = httpContext.RequestServices.GetRequiredService<AdmissionControl>()
-            .TryAdmit(client, request.Model, UsageUnits.MegapixelSteps, UsageUnits.VideoSeconds);
+            .TryAdmit(client, request!.Model, UsageUnits.MegapixelSteps, UsageUnits.VideoSeconds);
 
         if (!admission.Allowed)
         {

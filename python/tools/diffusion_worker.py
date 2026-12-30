@@ -609,18 +609,197 @@ def resolve_duration(recipe: dict[str, Any], payload: dict[str, Any]) -> tuple[i
     )
 
 
-def export_video(frames: Any, path: str, fps: float) -> None:
+def export_video(frames: Any, path: str, fps: float, waveform: Any = None, sample_rate: int | None = None) -> None:
     """
     Write the mp4. ``imageio`` is checked at declaration time (``can_encode_video``) and again here,
     because a worker that lost its encoder between the two should fail the job rather than write a
     container nobody asked for.
+
+    With a waveform (phase 188, D4) the picture is written first and the sound laid over it by the
+    same vendored ffmpeg: ``-c:v copy`` so the frames are not encoded twice, AAC for the sound.
+    ``diffusers.utils.encode_video`` would do it in one call and import PyAV, a second encoder beside
+    the one 57 D2 pinned.
     """
     from diffusers.utils import export_to_video
 
     import imageio
 
-    imageio.plugins.ffmpeg.get_exe()
-    export_to_video(list(frames), path, fps=int(round(fps)))
+    ffmpeg = imageio.plugins.ffmpeg.get_exe()
+
+    if waveform is None:
+        export_to_video(list(frames), path, fps=int(round(fps)))
+        return
+
+    silent = path + ".picture.mp4"
+    sound = path + ".sound.wav"
+
+    try:
+        export_to_video(list(frames), silent, fps=int(round(fps)))
+        write_wav(waveform, sound, int(sample_rate or 44_100))
+        mux(ffmpeg, silent, sound, path)
+    finally:
+        for leftover in (silent, sound):
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
+
+
+def write_wav(waveform: Any, path: str, sample_rate: int) -> None:
+    """
+    A mono waveform in ``[-1, 1]`` as 16-bit PCM, with the standard library. Clipped, not scaled: a
+    model that overshoots is heard as a clipped peak rather than as the whole clip turned down.
+    """
+    import wave
+
+    import numpy as np
+
+    samples = waveform.detach().float().cpu().numpy() if hasattr(waveform, "detach") else np.asarray(waveform)
+    samples = np.clip(samples.reshape(-1).astype(np.float32), -1.0, 1.0)
+    pcm = (samples * 32767.0).astype("<i2")
+
+    with wave.open(path, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(sample_rate)
+        writer.writeframes(pcm.tobytes())
+
+
+def mux(ffmpeg: str, picture: str, sound: str, path: str) -> None:
+    """Lay the sound over the picture. ``-shortest`` so a waveform a few ms long does not add a frozen frame."""
+    import subprocess
+
+    completed = subprocess.run(
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", picture, "-i", sound,
+         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+         "-shortest", "-movflags", "+faststart", path],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    if completed.returncode != 0:
+        # ffmpeg's own words, which name files in scratch and codecs, never content.
+        raise ToolError(
+            f"could not add the sound to the clip (ffmpeg exit {completed.returncode}: "
+            f"{(completed.stderr or '').strip()[:300]})",
+            ERROR_INVALID_REQUEST,
+        )
+
+
+def has_audio(recipe: dict[str, Any]) -> bool:
+    """Whether this recipe's model makes sound with the picture (phase 188, D4). Absent means silent."""
+    return recipe.get("audio") is True
+
+
+def audio_rate(pipe: Any, recipe: dict[str, Any]) -> int:
+    """The waveform's rate: the recipe's if it names one, else the pipeline's own (Kandinsky: 44.1 kHz)."""
+    declared = recipe.get("audioSampleRate")
+
+    if declared:
+        return int(declared)
+
+    return int(getattr(pipe, "audio_sample_rate", None) or 44_100)
+
+
+def require_guidance(recipe: dict[str, Any], guidance: float) -> None:
+    """
+    A distilled recipe runs at one guidance and no other (phase 188). Kandinsky 6's PiFlow scheduler
+    raises at anything but 1.0 — after the model has loaded; this refuses before, naming the value.
+    """
+    fixed = recipe.get("fixedGuidance")
+
+    if fixed is None or abs(float(fixed) - guidance) < 1e-9:
+        return
+
+    raise ToolError(
+        f"'{recipe['id']}' is distilled to run at guidance {float(fixed):g} and no other; this request "
+        f"asked for {guidance:g}. Drop {VIDEO_GUIDANCE_HEADER} or send {float(fixed):g}.",
+        ERROR_INVALID_REQUEST,
+    )
+
+
+VIDEO_GUIDANCE_HEADER = "X-InferHub-Video-Guidance"
+
+
+def fit_picture(picture: Any, width: int, height: int):
+    """
+    The caller's picture at the clip's size, centre-cropped to its aspect first (phase 188, D3).
+
+    A pipeline resizes to ``width x height`` without asking, so a portrait photograph sent for a
+    landscape clip would come back as a stretched face — not an error, a clip that looks wrong. The
+    crop keeps the middle, which is where a subject usually is; the docs say so.
+    """
+    from PIL import Image
+
+    picture = picture.convert("RGB")
+    source_width, source_height = picture.size
+    target = width / height
+
+    if source_width / source_height > target:
+        crop_width = max(1, round(source_height * target))
+        left = (source_width - crop_width) // 2
+        picture = picture.crop((left, 0, left + crop_width, source_height))
+    else:
+        crop_height = max(1, round(source_width / target))
+        top = (source_height - crop_height) // 2
+        picture = picture.crop((0, top, source_width, top + crop_height))
+
+    return picture.resize((width, height), Image.LANCZOS)
+
+
+def animate_pipeline(pipe: Any, recipe: dict[str, Any]):
+    """
+    The pipeline a picture goes through (phase 188, D3). A recipe that names ``animatePipeline`` gets
+    it derived over the SAME loaded components — 50 D1's edit move, no second copy on the card; one
+    that does not takes ``image=`` on its own pipeline (Kandinsky 6).
+
+    Not ``from_pipe``, found by running Wan 2.2: diffusers 0.44's ``from_pipe`` ends with
+    ``new_pipeline.to(dtype=...)``, which defaults to float32 — it cast the bf16 5B transformer to
+    fp32 (twice the memory, past a 24 GB card) and the fp32 VAE to whatever dtype was passed, so no
+    argument keeps a mixed-dtype recipe intact. This does what ``from_pipe`` does before that line —
+    the components, plus the config values the new class takes (``expand_timesteps`` for Wan 2.2) —
+    and nothing after it. The modules are shared, so their dtypes and offload hooks stay as loaded.
+    """
+    name = recipe.get("animatePipeline")
+
+    if not name:
+        return pipe
+
+    try:
+        derived = derive_pipeline(pipeline_class(str(name)), pipe)
+    except Exception as error:  # noqa: BLE001
+        raise ToolError(
+            f"'{recipe['id']}' declares animatePipeline '{name}', but diffusers cannot derive it from "
+            f"{type(pipe).__name__} ({type(error).__name__}: {error}).",
+            ERROR_INVALID_REQUEST,
+        ) from error
+
+    derived.set_progress_bar_config(disable=True)
+    return derived
+
+
+def derive_pipeline(cls: Any, pipe: Any) -> Any:
+    """``cls`` over ``pipe``'s own modules and config, never re-cast (see animate_pipeline)."""
+    import inspect
+
+    components = dict(pipe.components)
+    config = {key: value for key, value in dict(pipe.config).items() if key not in components}
+    taken = {}
+
+    for name, parameter in inspect.signature(cls.__init__).parameters.items():
+        if name == "self" or parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+            continue
+        if name in components:
+            taken[name] = components[name]
+        elif name in config:
+            taken[name] = config[name]
+        elif "_" + name in config:
+            taken[name] = config["_" + name]
+        elif parameter.default is inspect.Parameter.empty:
+            raise ValueError(f"{cls.__name__} needs '{name}', which {type(pipe).__name__} does not have")
+
+    return cls(**taken)
 
 
 # ---- readiness (v3.14.1) -----------------------------------------------------------------------
@@ -1094,7 +1273,13 @@ def load(recipe: dict[str, Any], accepted: set[str]) -> tuple[Any, float, list[s
             ERROR_MODEL_UNAVAILABLE,
         ) from error
 
-    if quantization_config(recipe) is None:
+    # Phase 188, D5: `cpuOffload` is the second declared exception to resident weights (41 D4 / 48 D2).
+    # Kandinsky 6's 16.6 GB text encoder and its 6.4 GB transformer do not fit a 24 GB card together,
+    # nor do Wan 2.2's UMT5 and its 5B transformer at 720p; the encoder runs once per clip, so moving it
+    # off the card after the prompt costs seconds and saves the clip.
+    offload = bool(recipe.get("cpuOffload")) and _device == "cuda"
+
+    if quantization_config(recipe) is None and not offload:
         pipe = pipe.to(_device)
     elif _device == "cuda":
         # A bitsandbytes-quantized module is already placed and cannot be cast or moved wholesale;
@@ -1154,6 +1339,10 @@ GENERATE = "generate"
 EDIT = "edit"
 VARIATION = "variation"
 
+# Phase 188, D2: a clip that starts from a picture. An operation of the `video` kind, not a kind of its
+# own — a picture is an input, and 189's `video-edit` is a kind because a *clip* goes in.
+ANIMATE = "animate"
+
 
 def operations_of(recipe: dict[str, Any]) -> list[str]:
     """
@@ -1170,7 +1359,7 @@ def operations_of(recipe: dict[str, Any]) -> list[str]:
         return [GENERATE]
 
     known = [str(entry).strip().lower() for entry in declared if isinstance(entry, str)]
-    return [operation for operation in (GENERATE, EDIT, VARIATION) if operation in known] or [GENERATE]
+    return [operation for operation in (GENERATE, EDIT, VARIATION, ANIMATE) if operation in known] or [GENERATE]
 
 
 def resolve_size(
@@ -2146,13 +2335,28 @@ def generate_video(request: Request):
 
     guidance = payload.get("guidance")
     guidance = float(guidance) if guidance is not None else float(defaults.get("guidance", 5.0))
+    require_guidance(recipe, guidance)
     negative = resolve_negative(recipe, payload, guidance)
+
+    # Phase 188, D2–D3: the picture a clip starts from. Read and cropped BEFORE the model loads, so a
+    # file that is not a picture costs the caller nothing but the refusal.
+    picture = None
+
+    if payload.get("has_image"):
+        require_operation(recipe, ANIMATE)
+        picture = input_image(request, "image", 0)
+
+        if picture is None:
+            raise ToolError("has_image is set but no 'image' attachment arrived", ERROR_INVALID_REQUEST)
+
+        picture = fit_picture(picture, width, height)
 
     seed = payload.get("seed")
     seed = int(seed) if seed is not None else int(torch.seed() % (2 ** 31))
 
     pipe, load_ms, evicted = load(recipe, accepted_licenses())
     started = time.monotonic()
+    runner = animate_pipeline(pipe, recipe) if picture is not None else pipe
 
     def on_step(_pipe, step, _timestep, kwargs):
         request.progress(step + 1, total_steps=steps)
@@ -2173,12 +2377,34 @@ def generate_video(request: Request):
     if negative:
         arguments["negative_prompt"] = negative
 
-    result = pipe(**arguments)
+    if picture is not None:
+        arguments["image"] = picture
+
+    if has_audio(recipe):
+        # Kandinsky sizes the waveform from this, so it is the trained rate and never a default.
+        arguments["frame_rate"] = fps
+
+    result = runner(**arguments)
     produced = result.frames[0]
     generate_ms = (time.monotonic() - started) * 1000.0
 
+    waveform = None
+
+    if has_audio(recipe):
+        waveform = getattr(result, "audio", None)
+
+        if waveform is None:
+            # D4: a recipe that promises sound and a pipeline that made none is a failed job, not a
+            # silent success — the caller asked this model because it has sound.
+            raise ToolError(
+                f"'{recipe['id']}' declares \"audio\" but its pipeline returned no waveform",
+                ERROR_INVALID_REQUEST,
+            )
+
+        waveform = waveform[0]
+
     output = request.output("video-0.mp4", "video/mp4")
-    export_video(produced, output.path, fps)
+    export_video(produced, output.path, fps, waveform, audio_rate(runner, recipe))
 
     # The measured duration, not the label the caller used. `seconds: 5` names an offer of 81 frames
     # and 81 frames at 16 fps is 5.0625 seconds — reporting the label would be describing a clip
@@ -2191,6 +2417,8 @@ def generate_video(request: Request):
     log(
         f"{request.model}: {rendered} frames at {width}x{height}, {fps:g} fps ({seconds:g}s), "
         f"{steps} steps on {_device}"
+        f"{', from a picture' if picture is not None else ''}"
+        f"{', with sound' if waveform is not None else ''}"
         f"{', trigger appended' if prompt_augmented else ''} "
         f"(load {load_ms / 1000:.1f}s, generate {generate_ms / 1000:.1f}s)"
     )
@@ -2211,6 +2439,8 @@ def generate_video(request: Request):
                 "seconds": seconds,
                 "seed": seed,
                 "steps": steps,
+                "audio": waveform is not None,
+                "fromImage": picture is not None,
             }
         ],
         "timing": {"loadMs": round(load_ms), "generateMs": round(generate_ms)},

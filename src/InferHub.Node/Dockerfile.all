@@ -128,7 +128,7 @@ RUN /opt/inferhub/venv/bin/python -c \
  && /opt/inferhub/venv/bin/python -c \
       "import glob, importlib.util, os; s = importlib.util.spec_from_file_location('pw', '/opt/inferhub/tools/piper_worker.py'); pw = importlib.util.module_from_spec(s); s.loader.exec_module(pw); ids = [pw.catalogue_entry(os.path.basename(p)[:-5])['id'] for p in sorted(glob.glob('/opt/inferhub/voices/*.json'))]; assert ids, 'empty voice catalogue'; print('voice catalogue ok:', ', '.join(ids))" \
  && /opt/inferhub/venv/bin/python -c \
-      "import torch, diffusers, transformers, PIL, inferhub_worker; print('diffusion venv ok')" \
+      "import torch, torchvision, diffusers, transformers, PIL, inferhub_worker; print('diffusion venv ok')" \
  && /opt/inferhub/venv/bin/python -c \
       "import imageio; imageio.plugins.ffmpeg.get_exe(); \
        from diffusers.utils import export_to_video; print('video encoder ok')" \
@@ -149,9 +149,11 @@ RUN /opt/inferhub/venv/bin/python -c \
  && /opt/inferhub/venv/bin/python -c \
       "import diffusers, json, glob, sys; \
        names = [n for p in glob.glob('/opt/inferhub/recipes/*.json') for r in [json.load(open(p))] \
-                for n in (r.get('pipeline'), r.get('vaeClass')) if n]; \
+                for n in (r.get('pipeline'), r.get('vaeClass'), r.get('animatePipeline')) if n]; \
        missing = sorted({n for n in names if not hasattr(diffusers, n)}); \
-       sys.exit('diffusers has no: ' + ', '.join(missing)) if missing else print('pipelines ok')"
+       sys.exit('diffusers has no: ' + ', '.join(missing)) if missing else print('pipelines ok')" \
+ && /opt/inferhub/venv/bin/python -c \
+      "from transformers import Qwen2VLVideoProcessor; Qwen2VLVideoProcessor(); print('kandinsky processor ok')"
 
 ENV NVIDIA_VISIBLE_DEVICES=all
 # `compute` is not decoration. See the long version in Dockerfile.ollama.

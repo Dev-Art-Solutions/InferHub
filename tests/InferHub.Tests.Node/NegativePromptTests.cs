@@ -46,7 +46,7 @@ public class NegativePromptTests
             assert recipes[identifier]["pipeline"] in str(error), str(error)
 
         # The flag is on exactly the two models whose pipeline ignores the argument outright.
-        assert sorted(i for i, r in recipes.items() if r.get("negativePrompt") is False) == ["flux-schnell", "lcm-dreamshaper"]
+        assert sorted(i for i, r in recipes.items() if r.get("negativePrompt") is False) == ["flux-schnell", "kandinsky6-lite", "lcm-dreamshaper"]
 
         # Absent or empty is not a negative prompt, whatever the guidance.
         assert dw.resolve_negative(lcm, {"prompt": "a lighthouse"}, 8.0) is None

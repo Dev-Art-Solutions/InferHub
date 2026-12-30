@@ -4166,6 +4166,50 @@ that plays at double speed. 49 frames at 8 fps is **6.125 s**, so `seconds: 6` i
   was trained at; re-timing the frames at encode changes how fast the world moves. A recipe that does
   not declare it is skipped and logged by name rather than assumed to be 16.
 
+### A clip from a picture, and a clip with sound (v3.149)
+
+Two more recipes, and OpenAI's own field for the picture a clip starts from. Send the request as
+`multipart/form-data` with the picture in `input_reference`:
+
+```bash
+curl -s http://localhost:5080/v1/videos -H "Authorization: Bearer $KEY" \
+  -F model=kandinsky6-lite -F prompt="the dragon wakes and spreads its wings" \
+  -F seconds=5 -F input_reference=@dragon.jpg
+```
+
+Without a picture the JSON body works exactly as before. The picture is **centre-cropped to the
+clip's shape** and scaled to its size, so a portrait photo sent for a landscape clip loses its top
+and bottom rather than being squashed. A model that cannot start from a picture says so, naming what
+it can do; a picture named in a JSON body is a `400` rather than ignored. A Google model behind a
+cloud provider refuses a picture for now.
+
+| Recipe | Geometry | Clock | From a picture | Sound | VRAM | Download |
+|---|---|---|---|---|---|---|
+| `kandinsky6-lite` | 864×480 / 480×864 | 24 fps, 5 s | yes | **yes**, 44.1 kHz AAC | ~21 GB | ~27 GB |
+| `wan2.2-ti2v-5b` | **1280×704** / 704×1280 | 24 fps, 5 s | yes | no | ~21 GB | ~34 GB |
+
+Both are permissive (MIT and Apache-2.0). Both keep their text encoder **off the card** between
+prompts (`cpuOffload` in the recipe): Kandinsky's encoder is 16.6 GB beside a 6.4 GB model, and Wan
+2.2's 720p clip does not fit 24 GB with everything resident. That costs seconds a clip, not minutes.
+`kandinsky6-lite` is distilled: it runs at 10 steps and **guidance 1.0 only**, so it refuses another
+`X-InferHub-Video-Guidance` and any negative prompt before it loads.
+
+Measured on a 3090 Ti, one 5-second clip each, and every clip watched:
+
+| | Wall | Peak on the card |
+|---|---|---|
+| `kandinsky6-lite`, text, first clip after the load | 675 s | 23 744 MiB (about 3 GB of it other programs) |
+| `kandinsky6-lite`, from a picture, warm | 256 s | 23 315 MiB (the same) |
+| `wan2.2-ti2v-5b`, text | 1 150 s | 20 171 MiB (the same) |
+| `wan2.2-ti2v-5b`, from a picture | 1 152 s | 21 116 MiB (0.7 GB of it other programs) |
+
+Kandinsky's first clip pays for moving its encoder on and off the card for the first time; the
+second spends 40 s before the first step instead of 207. Wan 2.2 at 1280×704 is about 22 s a step,
+50 steps.
+
+The `:diffusion` image moved to `diffusers` 0.44 and `transformers` 5 for these, and the recipes
+that shipped before were rendered again on the published image before this was written.
+
 ### Usage, and the two units
 
 A video meters **both**: `megapixel_steps` — `width × height × frames × steps / 1e6`, because a
@@ -4196,15 +4240,15 @@ fault, and the row says so.
 
 ### What the video track does not do yet
 
-**No image-to-video** — a second capability and a second input path, and it is named rather than
-forgotten. **No caller-chosen fps.** **No audio**: Wan2.1 T2V produces none, and a silent track
-added to look complete is a lie in a container. **No 480p entry for the 14B** — the same weights at a
+**No caller-chosen fps.** **No sound from the Wan recipes**: they produce none, and a silent track
+added to look complete is a lie in a container — `kandinsky6-lite` is the one that makes sound
+([v3.149](#a-clip-from-a-picture-and-a-clip-with-sound-v3149)). **No 480p entry for the 14B** — the same weights at a
 second geometry means two recipe ids over one loaded pipeline, which the residency map would count
 twice against one card; that is a phase, not a JSON file. **No listing on `/v1/videos`** — an id is
 the capability to fetch the bytes, so the dialect's enumeration stays a `501` that says why, and the
-console's listing is a client-scoped route of our own. **And no video has been watched**: every claim above
-about these models comes from their own configs, their model cards and the pinned `diffusers` wheel,
-not from a card.
+console's listing is a client-scoped route of our own. **`wan-t2v-14b-720p` and `cogvideox-2b` have still not been run here**: what is said about those two
+comes from their configs, their model cards and the pinned `diffusers` wheel. `wan-t2v-1.3b` was
+watched in v3.28 and the two v3.149 recipes before they shipped.
 
 ## Configure the fleet, not the boxes (v3.11+)
 

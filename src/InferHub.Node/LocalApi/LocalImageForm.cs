@@ -106,7 +106,7 @@ internal static class LocalImageForm
             : (request, null);
     }
 
-    private static async Task<(ToolAttachment? Part, IResult? Refusal)> PartAsync(
+    internal static async Task<(ToolAttachment? Part, IResult? Refusal)> PartAsync(
         IFormCollection form,
         string name,
         long maxAttachmentBytes,

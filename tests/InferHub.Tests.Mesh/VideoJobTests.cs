@@ -113,6 +113,53 @@ public class VideoJobTests
         Assert.Equal(0, mesh.ScratchEntryCount());
     }
 
+    /// <summary>
+    /// Phase 188, D2: OpenAI's <c>input_reference</c> as multipart. The worker is the first thing that opens the bytes,
+    /// so the echo worker accepting a PNG and refusing anything else is the proof the picture crossed hub → node.
+    /// </summary>
+    [Fact]
+    public async Task APictureSentAsInputReferenceReachesTheWorkerAndANonPictureIsItsRefusal()
+    {
+        await using var mesh = await ImageMesh.StartAsync(video: true);
+
+        static MultipartFormDataContent Form(byte[] picture)
+        {
+            var file = new ByteArrayContent(picture);
+            file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+
+            return new MultipartFormDataContent
+            {
+                { new StringContent(ImageFixture.VideoModel), "model" },
+                { new StringContent("the boat drifts out of the picture"), "prompt" },
+                { new StringContent("5"), "seconds" },
+                { new StringContent(ImageFixture.VideoSize), "size" },
+                { file, "input_reference", "my-holiday-photo.png" }
+            };
+        }
+
+        var created = await ReadAsync(await mesh.Client.PostAsync("/v1/videos", Form(TestPng.Create(64, 64))));
+        var settled = await SettleAsync(mesh.Client, created.GetProperty("id").GetString()!);
+
+        Assert.Equal("completed", settled.GetProperty("status").GetString());
+
+        var refused = await ReadAsync(await mesh.Client.PostAsync("/v1/videos", Form([1, 2, 3, 4])));
+        var failed = await SettleAsync(mesh.Client, refused.GetProperty("id").GetString()!);
+
+        Assert.Equal("failed", failed.GetProperty("status").GetString());
+        Assert.Contains("not a picture", failed.GetProperty("error").GetProperty("message").GetString());
+
+        // A picture named in a JSON body is refused at the edge, before anything is queued.
+        var json = await mesh.Client.PostAsync("/v1/videos", Body(new
+        {
+            model = ImageFixture.VideoModel,
+            prompt = "p",
+            input_reference = new { image_url = "https://example.com/a.png" }
+        }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, json.StatusCode);
+        Assert.Equal("input_reference", (await ReadAsync(json)).GetProperty("error").GetProperty("param").GetString());
+    }
+
     [Fact]
     public async Task ProgressClimbsWithTheWorkersStepsAndStopsShortOfOneHundred()
     {

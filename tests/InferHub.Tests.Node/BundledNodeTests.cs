@@ -423,7 +423,12 @@ public class BundledNodeTests
         var dockerfile = DiffusionInstructions();
 
         Assert.Contains("python3 -m venv /opt/inferhub/venv", dockerfile);
-        Assert.Contains("import torch, diffusers, transformers, PIL, inferhub_worker", dockerfile);
+        Assert.Contains("import torch, torchvision, diffusers, transformers, PIL, inferhub_worker", dockerfile);
+
+        // v3.149: Kandinsky 6's text encoder loads Qwen2VLVideoProcessor, which raises without torchvision;
+        // the recipe then never became offerable. Built at build time, and the picture pipeline class too.
+        Assert.Contains("Qwen2VLVideoProcessor()", dockerfile);
+        Assert.Contains("r.get('animatePipeline')", dockerfile);
     }
 
     /// <summary>

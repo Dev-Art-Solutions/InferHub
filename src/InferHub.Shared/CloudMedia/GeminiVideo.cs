@@ -45,6 +45,16 @@ internal static class GeminiVideo
                 "remove negative_prompt and say in the prompt what the clip should leave out.");
         }
 
+        // Phase 188: a picture to start from is refused by name rather than dropped. Veo takes one, in a
+        // shape of its own; until that is built, a clip that ignored the caller's picture would start
+        // somewhere else and read as a model that cannot follow one.
+        if (Payload.True(root, "has_image") || call.Attachments.Count > 0)
+        {
+            throw new CloudMediaRefusal(
+                $"provider '{call.Route.ProviderId}' ({call.Route.UpstreamModel}) is not sent a picture to start from " +
+                "by this hub; send the request without input_reference, or name a model a node serves.");
+        }
+
         var size = Size(root, call.Route);
         var warnings = new List<string>();
 

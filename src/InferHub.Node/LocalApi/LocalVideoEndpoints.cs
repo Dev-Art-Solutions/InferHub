@@ -58,27 +58,14 @@ internal static class LocalVideoEndpoints
             return Error(503, disabled, OpenAiErrorTypes.ApiError, code: "capability_disabled");
         }
 
-        using var reader = new StreamReader(httpContext.Request.Body);
-        var raw = await reader.ReadToEndAsync(cancellationToken);
+        var (request, refusal) = await ReadAsync(httpContext, cancellationToken);
 
-        if (string.IsNullOrWhiteSpace(raw))
+        if (refusal is not null)
         {
-            return Error(400, "request body is required", OpenAiErrorTypes.InvalidRequest);
+            return refusal;
         }
 
-        var request = VideoGenerationRequest.TryParse(
-            raw,
-            name => httpContext.Request.Headers.TryGetValue(name, out var values) ? values.ToString() : null,
-            Limits(httpContext),
-            out var invalid,
-            out var invalidParam);
-
-        if (request is null)
-        {
-            return Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam);
-        }
-
-        if (!executor.Provides(request.Capability, request.Model))
+        if (!executor.Provides(request!.Capability, request.Model))
         {
             httpContext.Response.Headers.RetryAfter = ToolExecutor.CapabilityRetryAfterSeconds.ToString();
 
@@ -162,6 +149,66 @@ internal static class LocalVideoEndpoints
         VideoRenderer.TryParseIdentifier(id, out var parsed)
             ? jobs.Store.Find(parsed, SoloClient, CapabilityKinds.IsVideo)
             : null;
+
+    /// <summary>
+    /// The hub's <c>VideoEdge.ReadAsync</c> with the fleet removed (phase 188, D2): JSON, or multipart
+    /// with an <c>input_reference</c> picture. The sentences are <see cref="VideoGenerationRequest"/>'s.
+    /// </summary>
+    private static async Task<(VideoGenerationRequest? Request, IResult? Refusal)> ReadAsync(
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
+    {
+        Func<string, string?> header = name =>
+            httpContext.Request.Headers.TryGetValue(name, out var values) ? values.ToString() : null;
+
+        VideoGenerationRequest? request;
+        string invalid;
+        string? invalidParam;
+
+        if (httpContext.Request.HasFormContentType)
+        {
+            IFormCollection form;
+
+            try
+            {
+                form = await httpContext.Request.ReadFormAsync(cancellationToken);
+            }
+            catch (BadHttpRequestException ex)
+            {
+                return (null, Error(400, ex.Message, OpenAiErrorTypes.InvalidRequest));
+            }
+
+            var (picture, tooLarge) = await LocalImageForm.PartAsync(
+                form,
+                VideoGenerationRequest.InputReferencePart,
+                LocalImageForm.AttachmentCap(httpContext),
+                cancellationToken);
+
+            if (tooLarge is not null)
+            {
+                return (null, tooLarge);
+            }
+
+            request = VideoGenerationRequest.TryParseForm(
+                name => form[name].FirstOrDefault(), header, picture, Limits(httpContext), out invalid, out invalidParam);
+        }
+        else
+        {
+            using var reader = new StreamReader(httpContext.Request.Body);
+            var raw = await reader.ReadToEndAsync(cancellationToken);
+
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return (null, Error(400, "request body is required", OpenAiErrorTypes.InvalidRequest));
+            }
+
+            request = VideoGenerationRequest.TryParse(raw, header, Limits(httpContext), out invalid, out invalidParam);
+        }
+
+        return request is null
+            ? (null, Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam))
+            : (request, null);
+    }
 
     private static VideoLimits Limits(HttpContext httpContext)
     {

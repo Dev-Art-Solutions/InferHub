@@ -82,6 +82,50 @@ public class SoloVideoTests
         }
     }
 
+    /// <summary>Phase 188, D2, on a solo node: the same multipart form, the same worker, the same answer as the hub.</summary>
+    [Fact]
+    public async Task APictureSentAsInputReferenceReachesTheWorkerOnASoloNodeToo()
+    {
+        var (host, cleanup) = await ImageFixture.SoloVideoAsync();
+
+        try
+        {
+            var file = new ByteArrayContent(TestPng.Create(64, 64));
+            file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+
+            var form = new MultipartFormDataContent
+            {
+                { new StringContent(ImageFixture.VideoModel), "model" },
+                { new StringContent("the boat drifts out of the picture"), "prompt" },
+                { new StringContent(ImageFixture.VideoSize), "size" },
+                { file, "input_reference", "my-holiday-photo.png" }
+            };
+
+            var created = await ReadAsync(await host.Client.PostAsync("/v1/videos", form));
+            var id = created.GetProperty("id").GetString()!;
+            JsonElement settled = default;
+
+            for (var i = 0; i < 300; i++)
+            {
+                settled = await ReadAsync(await host.Client.GetAsync($"/v1/videos/{id}"));
+
+                if (settled.GetProperty("status").GetString() is not ("queued" or "in_progress"))
+                {
+                    break;
+                }
+
+                await Task.Delay(50);
+            }
+
+            Assert.Equal("completed", settled.GetProperty("status").GetString());
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            cleanup.Dispose();
+        }
+    }
+
     [Fact]
     public async Task ANodeThatOffersNoVideoAnswersTheSameFiveHundredAndThreeItAnswersForImages()
     {

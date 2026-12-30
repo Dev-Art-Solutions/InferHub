@@ -103,10 +103,93 @@ public class VideoContractTests
 
         // Absent, not zero: "use the recipe's default" is said by omission, because a number invented
         // at the edge would be the hub declaring a model's native geometry (46 D6).
-        foreach (var absent in new[] { "width", "height", "seconds", "steps", "guidance", "seed", "negative_prompt" })
+        foreach (var absent in new[] { "width", "height", "seconds", "steps", "guidance", "seed", "negative_prompt", "has_image" })
         {
             Assert.False(payload.RootElement.TryGetProperty(absent, out _), absent);
         }
+    }
+
+    // ---- a clip from a picture (phase 188, D2) ---------------------------------------------------
+
+    private static readonly Func<string, string?> NoHeaders = _ => null;
+
+    [Fact]
+    public void AFormWithAPictureParsesLikeTheJsonBodyAndCarriesThePictureAsImage()
+    {
+        var fields = new Dictionary<string, string>
+        {
+            ["model"] = "wan2.2-ti2v-5b", ["prompt"] = "the field moves", ["size"] = "1280x704", ["seconds"] = "5", ["seed"] = "42"
+        };
+
+        var picture = new ToolAttachment("input_reference", "image/png", [1, 2, 3]);
+
+        var request = VideoGenerationRequest.TryParseForm(
+            name => fields.GetValueOrDefault(name), NoHeaders, picture, VideoLimits.Default, out var error, out _);
+
+        Assert.True(request is not null, error);
+        Assert.Equal(new ImageSize(1280, 704), request.Size);
+        Assert.Equal(5d, request.Seconds);
+        Assert.Equal(42L, request.Seed);
+
+        // The role, never the part's own name or the caller's filename (42 D5).
+        var attachment = Assert.Single(request.Attachments);
+        Assert.Equal("image", attachment.Name);
+        Assert.Equal([1, 2, 3], attachment.Bytes);
+
+        var payload = JsonDocument.Parse(request.ToToolPayload()).RootElement;
+        Assert.True(payload.GetProperty("has_image").GetBoolean());
+        Assert.Equal("video", payload.GetProperty("op").GetString());
+    }
+
+    [Fact]
+    public void AFormWithoutAPictureIsTextToVideoAndItsPayloadIsTheJsonOnes()
+    {
+        var fields = new Dictionary<string, string> { ["model"] = "m", ["prompt"] = "a prompt", ["seconds"] = "5" };
+        var fromForm = VideoGenerationRequest.TryParseForm(name => fields.GetValueOrDefault(name), NoHeaders, null, VideoLimits.Default, out _, out _);
+        var fromJson = VideoGenerationRequest.TryParse("""{"model":"m","prompt":"a prompt","seconds":5}""", NoHeaders, VideoLimits.Default, out _, out _);
+
+        Assert.Empty(fromForm!.Attachments);
+        Assert.Equal(fromJson!.ToToolPayload(), fromForm.ToToolPayload());
+    }
+
+    [Fact]
+    public void APictureNamedInAJsonBodyIsRefusedRatherThanDropped()
+    {
+        var request = VideoGenerationRequest.TryParse(
+            """{"model":"m","prompt":"p","input_reference":{"image_url":"https://example.com/a.png"}}""",
+            NoHeaders, VideoLimits.Default, out var error, out var param);
+
+        Assert.Null(request);
+        Assert.Equal("input_reference", param);
+        Assert.Contains("multipart/form-data", error);
+    }
+
+    [Fact]
+    public void TheJsonBodyReadsItsFieldsExactlyAsBefore()
+    {
+        // A string seed in JSON falls through to the header, as it always did; a number is the seed.
+        var stringSeed = VideoGenerationRequest.TryParse("""{"model":"m","prompt":"p","seed":"9"}""", NoHeaders, VideoLimits.Default, out _, out _);
+        Assert.Null(stringSeed!.Seed);
+
+        var numberSeed = VideoGenerationRequest.TryParse("""{"model":"m","prompt":"p","seed":9}""", NoHeaders, VideoLimits.Default, out _, out _);
+        Assert.Equal(9L, numberSeed!.Seed);
+
+        // A model that is not a string is no model, and an empty or boolean duration is refused.
+        Assert.Null(VideoGenerationRequest.TryParse("""{"model":7,"prompt":"p"}""", NoHeaders, VideoLimits.Default, out var noModel, out _));
+        Assert.Equal("model is required", noModel);
+        Assert.Null(VideoGenerationRequest.TryParse("""{"model":"m","prompt":"p","seconds":""}""", NoHeaders, VideoLimits.Default, out _, out var emptyParam));
+        Assert.Equal("seconds", emptyParam);
+        Assert.Null(VideoGenerationRequest.TryParse("""{"model":"m","prompt":"p","seconds":true}""", NoHeaders, VideoLimits.Default, out _, out var boolParam));
+        Assert.Equal("seconds", boolParam);
+    }
+
+    [Fact]
+    public void AFormSeedThatIsNotANumberIsRefusedByName()
+    {
+        var fields = new Dictionary<string, string> { ["model"] = "m", ["prompt"] = "p", ["seed"] = "soon" };
+
+        Assert.Null(VideoGenerationRequest.TryParseForm(name => fields.GetValueOrDefault(name), NoHeaders, null, VideoLimits.Default, out _, out var param));
+        Assert.Equal("seed", param);
     }
 
     // ---- the status mapping (D1) -----------------------------------------------------------------

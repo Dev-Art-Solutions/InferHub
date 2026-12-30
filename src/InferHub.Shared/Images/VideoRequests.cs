@@ -182,15 +182,28 @@ public sealed record VideoGenerationRequest(
     double? Seconds,
     int? Steps,
     double? Guidance,
-    long? Seed) : IImageRequest
+    long? Seed,
+    ToolAttachment? InputReference = null) : IImageRequest
 {
     public string Capability => CapabilityKinds.Video;
 
     /// <summary>One clip per request. OpenAI's Videos API has no <c>n</c>, and neither has this.</summary>
     public int Count => 1;
 
-    /// <summary>Nothing travels in with a text-to-video generation. The prompt is the whole input.</summary>
-    public IReadOnlyList<ToolAttachment> Attachments => [];
+    /// <summary>
+    /// OpenAI's own multipart field for the picture a clip starts from (phase 188, D2). It travels as
+    /// <see cref="ImagePart"/>, never under the caller's filename (42 D5).
+    /// </summary>
+    public const string InputReferencePart = "input_reference";
+
+    /// <summary>The role the picture has on the wire to the worker, the same word an edit's picture uses.</summary>
+    public const string ImagePart = ImageEditRequest.ImagePart;
+
+    /// <summary>
+    /// The picture a clip starts from, or nothing — a text-to-video generation has the prompt as its
+    /// whole input, and its dispatch is the v3.148 one byte for byte.
+    /// </summary>
+    public IReadOnlyList<ToolAttachment> Attachments => InputReference is null ? [] : [InputReference];
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -204,7 +217,7 @@ public sealed record VideoGenerationRequest(
     public const string SeedHeader = "X-InferHub-Video-Seed";
 
     /// <summary>
-    /// Parses and validates the body and the three extension headers, in the order a caller hits
+    /// Parses and validates a JSON body and the three extension headers, in the order a caller hits
     /// them.
     /// </summary>
     public static VideoGenerationRequest? TryParse(
@@ -214,8 +227,6 @@ public sealed record VideoGenerationRequest(
         out string error,
         out string? errorParam)
     {
-        _ = limits;
-        error = string.Empty;
         errorParam = null;
 
         JsonElement root;
@@ -237,7 +248,50 @@ public sealed record VideoGenerationRequest(
             return null;
         }
 
-        var model = Text(root, "model");
+        if (root.TryGetProperty(InputReferencePart, out var reference) && reference.ValueKind is not JsonValueKind.Null)
+        {
+            // Refused rather than ignored: a caller whose picture vanished would get a clip that
+            // starts somewhere else and conclude the model cannot follow a picture.
+            error = $"{InputReferencePart} is a file: send the request as multipart/form-data with the picture "
+                    + $"in an '{InputReferencePart}' part";
+            errorParam = InputReferencePart;
+            return null;
+        }
+
+        return Core(name => Field(root, name), header, null, limits, out error, out errorParam);
+    }
+
+    /// <summary>
+    /// Parses a multipart body (phase 188, D2): the same fields as the JSON one, read as form text,
+    /// and the picture already read and size-checked by the host — a file over the attachment cap is
+    /// a <c>413</c>, which is not this method's shape to return.
+    /// </summary>
+    public static VideoGenerationRequest? TryParseForm(
+        Func<string, string?> form,
+        Func<string, string?> header,
+        ToolAttachment? inputReference,
+        VideoLimits limits,
+        out string error,
+        out string? errorParam)
+    {
+        var picture = inputReference is null ? null : inputReference with { Name = ImagePart };
+
+        return Core(form, header, picture, limits, out error, out errorParam);
+    }
+
+    private static VideoGenerationRequest? Core(
+        Func<string, string?> field,
+        Func<string, string?> header,
+        ToolAttachment? inputReference,
+        VideoLimits limits,
+        out string error,
+        out string? errorParam)
+    {
+        _ = limits;
+        error = string.Empty;
+        errorParam = null;
+
+        var model = field("model");
 
         if (string.IsNullOrWhiteSpace(model))
         {
@@ -246,7 +300,7 @@ public sealed record VideoGenerationRequest(
             return null;
         }
 
-        var prompt = Text(root, "prompt");
+        var prompt = field("prompt");
 
         if (string.IsNullOrWhiteSpace(prompt))
         {
@@ -257,7 +311,7 @@ public sealed record VideoGenerationRequest(
 
         ImageSize? size = null;
 
-        if (Text(root, "size") is { } rawSize && !string.IsNullOrWhiteSpace(rawSize))
+        if (field("size") is { } rawSize && !string.IsNullOrWhiteSpace(rawSize))
         {
             if (!VideoSizes.TryParse(rawSize, out var parsed, out var sizeError))
             {
@@ -274,10 +328,9 @@ public sealed record VideoGenerationRequest(
         // would be this API failing at the one job adopting a dialect is for.
         double? seconds = null;
 
-        if (root.TryGetProperty("seconds", out var secondsElement)
-            && secondsElement.ValueKind is not JsonValueKind.Null)
+        if (Blank(field("seconds")) is { } rawSeconds)
         {
-            if (!TryReadSeconds(secondsElement, out var parsed))
+            if (!TryReadSeconds(rawSeconds, out var parsed))
             {
                 error = "seconds must be a positive number of seconds, for example 5";
                 errorParam = "seconds";
@@ -307,7 +360,19 @@ public sealed record VideoGenerationRequest(
             return null;
         }
 
-        var seed = Integer(root, "seed");
+        long? seed = null;
+
+        if (Blank(field("seed")) is { } rawSeed)
+        {
+            if (!long.TryParse(rawSeed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedSeed))
+            {
+                error = "seed must be a whole number";
+                errorParam = "seed";
+                return null;
+            }
+
+            seed = parsedSeed;
+        }
 
         if (seed is null && !ImageExtensions.TryLong(header, SeedHeader, out seed, out error))
         {
@@ -318,12 +383,13 @@ public sealed record VideoGenerationRequest(
         return new VideoGenerationRequest(
             model!.Trim(),
             prompt!,
-            Blank(Text(root, "negative_prompt")),
+            Blank(field("negative_prompt")),
             size,
             seconds,
             steps,
             guidance,
-            seed);
+            seed,
+            inputReference);
     }
 
     /// <summary>
@@ -344,39 +410,42 @@ public sealed record VideoGenerationRequest(
             seconds = Seconds,
             steps = Steps,
             guidance = Guidance,
-            seed = Seed
+            seed = Seed,
+
+            // Phase 188: said rather than inferred from the attachment count, as an edit's has_mask
+            // is. Absent (not false) without a picture, so a text-to-video payload is v3.148's.
+            has_image = InputReference is null ? (bool?)null : true
         },
         Json);
 
-    private static bool TryReadSeconds(JsonElement element, out double value)
+    private static bool TryReadSeconds(string raw, out double value) =>
+        double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+        && value > 0 && !double.IsNaN(value) && !double.IsInfinity(value);
+
+    /// <summary>
+    /// One JSON field as the text a form would carry.
+    /// </summary>
+    private static string? Field(JsonElement root, string name)
     {
-        value = 0;
-
-        var read = element.ValueKind switch
+        if (!root.TryGetProperty(name, out var value))
         {
-            JsonValueKind.Number => element.TryGetDouble(out value),
-            JsonValueKind.String => double.TryParse(
-                element.GetString(),
-                NumberStyles.Float,
-                CultureInfo.InvariantCulture,
-                out value),
-            _ => false
+            return null;
+        }
+
+        // The JSON body keeps v3.148's reading exactly: text fields are strings, `seed` is a number
+        // (a string seed there falls through to the header, as it always did), and `seconds` takes
+        // either spelling and refuses anything else.
+        return (name, value.ValueKind) switch
+        {
+            (_, JsonValueKind.Null) => null,
+            ("seed", JsonValueKind.Number) => value.GetRawText(),
+            ("seed", _) => null,
+            ("seconds", JsonValueKind.String) => value.GetString() is { Length: > 0 } text ? text : "\"\"",
+            ("seconds", _) => value.GetRawText(),
+            (_, JsonValueKind.String) => value.GetString(),
+            _ => null
         };
-
-        return read && value > 0 && !double.IsNaN(value) && !double.IsInfinity(value);
     }
-
-    private static string? Text(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.String
-            ? value.GetString()
-            : null;
-
-    private static long? Integer(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var value)
-        && value.ValueKind is JsonValueKind.Number
-        && value.TryGetInt64(out var parsed)
-            ? parsed
-            : null;
 
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 }
