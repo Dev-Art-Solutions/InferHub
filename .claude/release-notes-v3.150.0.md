@@ -81,7 +81,17 @@ other programs during each run.
 
 ## Checked on the published image
 
-PUBLISHED_TBD
+`ghcr.io/dev-art-solutions/inferhub-node:3.150.0-diffusion` was pulled (digest `sha256:8969cbd5…`, revision
+label `4ea0dc2`) and run as a solo node on the RTX 3090 Ti, with the weights mounted and downloads off.
+
+- The worker declared `video editing: wan-vace-1.3b` from the image's own recipe, and every recipe without
+  weights was withheld by name.
+- A 2-second restyle of a paper-boat clip with a 440 Hz tone, sent to `POST /v1/videos/edits`, completed in
+  269 s with a peak of 14 940 MiB on the card. The answer was 832x480, 16 fps, 2.06 s. The water and the
+  background were repainted, the boat kept its shape and motion, and the AAC sound track was still there.
+- The prompt did not appear in the container's log.
+
+The container and the image were removed afterwards.
 
 ## Not established
 
