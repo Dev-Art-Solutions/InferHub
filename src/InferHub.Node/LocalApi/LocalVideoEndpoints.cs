@@ -31,6 +31,12 @@ internal static class LocalVideoEndpoints
     public static IEndpointRouteBuilder MapLocalVideoEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost("/v1/videos", CreateAsync);
+
+        // Phase 189, D2: the hub's two clip-in routes, with the same sentences.
+        app.MapPost("/v1/videos/edits", (HttpContext httpContext, LocalImageJobRunner jobs, ToolExecutor executor, CancellationToken cancellationToken)
+            => EditAsync(httpContext, jobs, executor, extension: false, cancellationToken));
+        app.MapPost("/v1/videos/extensions", (HttpContext httpContext, LocalImageJobRunner jobs, ToolExecutor executor, CancellationToken cancellationToken)
+            => EditAsync(httpContext, jobs, executor, extension: true, cancellationToken));
         app.MapGet("/v1/videos/{id}", Get);
         app.MapGet("/v1/videos/{id}/content", Content);
         app.MapDelete("/v1/videos/{id}", Delete);
@@ -60,12 +66,29 @@ internal static class LocalVideoEndpoints
 
         var (request, refusal) = await ReadAsync(httpContext, cancellationToken);
 
-        if (refusal is not null)
+        return refusal ?? Submit(httpContext, jobs, executor, request!);
+    }
+
+    private static async Task<IResult> EditAsync(
+        HttpContext httpContext,
+        LocalImageJobRunner jobs,
+        ToolExecutor executor,
+        bool extension,
+        CancellationToken cancellationToken)
+    {
+        if (LocalApiEndpoints.CapabilityDisabled(httpContext, CapabilityKinds.VideoEdit, out var disabled))
         {
-            return refusal;
+            return Error(503, disabled, OpenAiErrorTypes.ApiError, code: "capability_disabled");
         }
 
-        if (!executor.Provides(request!.Capability, request.Model))
+        var (request, refusal) = await ReadEditAsync(httpContext, extension, cancellationToken);
+
+        return refusal ?? Submit(httpContext, jobs, executor, request!);
+    }
+
+    private static IResult Submit(HttpContext httpContext, LocalImageJobRunner jobs, ToolExecutor executor, IImageRequest request)
+    {
+        if (!executor.Provides(request.Capability, request.Model))
         {
             httpContext.Response.Headers.RetryAfter = ToolExecutor.CapabilityRetryAfterSeconds.ToString();
 
@@ -204,6 +227,67 @@ internal static class LocalVideoEndpoints
 
             request = VideoGenerationRequest.TryParse(raw, header, Limits(httpContext), out invalid, out invalidParam);
         }
+
+        return request is null
+            ? (null, Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam))
+            : (request, null);
+    }
+
+    /// <summary>The hub's <c>VideoEdge.ReadEditAsync</c>, hand-copied for 37 D6's reason; the sentences are shared.</summary>
+    private static async Task<(VideoEditRequest? Request, IResult? Refusal)> ReadEditAsync(
+        HttpContext httpContext,
+        bool extension,
+        CancellationToken cancellationToken)
+    {
+        var route = extension ? "/v1/videos/extensions" : "/v1/videos/edits";
+
+        if (!httpContext.Request.HasFormContentType)
+        {
+            return (null, Error(400, VideoEditRequest.JsonRefusal(route), OpenAiErrorTypes.InvalidRequest, param: VideoEditRequest.VideoPart));
+        }
+
+        IFormCollection form;
+
+        try
+        {
+            form = await httpContext.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (BadHttpRequestException ex)
+        {
+            return (null, Error(400, ex.Message, OpenAiErrorTypes.InvalidRequest));
+        }
+
+        var cap = LocalImageForm.AttachmentCap(httpContext);
+        var (video, videoRefusal) = await LocalImageForm.PartAsync(form, VideoEditRequest.VideoPart, cap, cancellationToken);
+
+        if (videoRefusal is not null)
+        {
+            return (null, videoRefusal);
+        }
+
+        var (mask, maskRefusal) = await LocalImageForm.PartAsync(form, VideoEditRequest.MaskPart, cap, cancellationToken);
+
+        if (maskRefusal is not null)
+        {
+            return (null, maskRefusal);
+        }
+
+        var total = (video?.Bytes.LongLength ?? 0) + (mask?.Bytes.LongLength ?? 0);
+        var limit = LocalImageForm.Limits(httpContext).MaxRequestBytes;
+
+        if (total > limit)
+        {
+            return (null, Error(413, ImageEditRequest.TooLargeRequest(total, limit), OpenAiErrorTypes.InvalidRequest, param: VideoEditRequest.VideoPart));
+        }
+
+        var request = VideoEditRequest.TryParseForm(
+            extension,
+            name => form[name].FirstOrDefault(),
+            name => httpContext.Request.Headers.TryGetValue(name, out var values) ? values.ToString() : null,
+            video,
+            mask,
+            out var invalid,
+            out var invalidParam);
 
         return request is null
             ? (null, Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam))

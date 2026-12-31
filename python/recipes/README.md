@@ -27,6 +27,7 @@ is for.
 | `cogvideox-2b` | 1.6B DiT + 4.7B T5 | 50 | ~16 GB, fp16 | Apache-2.0 | generate (**video**) | yes — 720×480, **8 fps**, one 6 s offer, ~13 GB to download |
 | `kandinsky6-lite` | 3B DiT + **Qwen2.5-VL 7B encoder** + a sound decoder | **10** | ~21 GB measured, encoder off the card | MIT | generate, **animate** (**video with sound**) | yes — 864×480, 24 fps, one 5 s offer, guidance 1.0 only, ~27 GB to download |
 | `wan2.2-ti2v-5b` | 5B DiT + UMT5 encoder | 50 | ~21 GB measured, encoder off the card | Apache-2.0 | generate, **animate** (**video**) | yes — **1280×704**, 24 fps, one 5 s offer, ~34 GB to download |
+| `wan-vace-1.3b` | 1.3B DiT + 15 VACE blocks + UMT5 encoder | 30 | ~15.5 GB measured, encoder off the card | Apache-2.0 | **restyle, inpaint, extend** (**video to video**) | yes — 832×480, 16 fps, 2–5 s edits, +4 s extensions, ~19 GB to download |
 | `lcm-dreamshaper` | 0.9B UNet (an LCM of Dreamshaper 7 / SD 1.5) | **4** | ~3.5 GB, fp16 | CreativeML OpenRAIL-M (inherited; the repo says MIT) | generate, **edit (no mask), variation** | yes — **CPU-viable**, no negative prompt, ~4.3 GB to download |
 
 **`wan-t2v-14b-720p` is the first recipe this project ships that does not fit a 24 GB card**, and
@@ -439,6 +440,28 @@ fails the job if the pipeline made none. `cpuOffload` keeps the components that 
 the card (`enable_model_cpu_offload`) — `vramMiB` is then the peak **measured with it on**.
 `fixedGuidance` is for a distilled model that runs at one guidance only: any other is refused before
 the load.
+
+### `restyle`, `inpaint`, `extend`, `extensions`, `restyleConditioning` (phase 189)
+
+These three operations make a video recipe answer `POST /v1/videos/edits` and `/v1/videos/extensions`. The worker
+declares such a recipe under `video-edit`, a separate capability from `video`. A clip goes in, so a model that only
+edits is never sent a text-to-video request. The worker decodes the clip with the pinned ffmpeg at the recipe's `fps`.
+It crops the clip to the recipe's aspect and scales it to the recipe's size.
+
+- **`restyle`** (no mask) gives VACE the source frames as the control. `restyleConditioning` sets VACE's
+  `conditioning_scale` for this operation only. At 1.0 the model copies the clip with its colours pushed. At
+  0.5 the prompt changes the palette and the texture, and the motion still follows the source. This was
+  rendered and watched, not read from the docs.
+- **`inpaint`** (a mask picture, OpenAI's convention) turns the selected area grey in every frame and marks it white in
+  VACE's mask. The mask must be the clip's size. It then takes the same crop as the frames, scaled NEAREST. It fills the
+  selection from the scene around it. On `wan-vace-1.3b` it removed what the mask covered and did not draw a new
+  object the prompt named.
+- **`extend`** needs `extensions: [{seconds, frames, context}]`. The last `context` source frames are kept and `frames`
+  new ones follow them. `frames + context` must sit on the model's 4k+1 grid, or the recipe is withdrawn. The answer is
+  the whole source followed by the new frames. It is billed on the `frames + context` the model denoised, reported as
+  `denoisedFrames`.
+
+The source's sound is kept under the new picture. An extension is silent after the source ends.
 
 ### An LCM edits without a mask, and runs every step it is given (phase 92)
 

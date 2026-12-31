@@ -349,7 +349,43 @@ def video_declaration_problem(recipe: dict[str, Any]) -> str | None:
             f"({offered}) — every request that does not name a duration would be refused"
         )
 
+    # Phase 189, D5: an extension window must sit on the model's 4k+1 frame grid, or the pipeline rounds it and
+    # the stitched clip has a frame too few or too many where the new part meets the old.
+    if EXTEND in operations_of(recipe):
+        windows = extensions_of(recipe)
+
+        if not windows:
+            return (
+                "a recipe that does \"extend\" must declare \"extensions\": a list of "
+                "{\"seconds\", \"frames\", \"context\"} windows"
+            )
+
+        for window in windows:
+            if (window["frames"] + window["context"] - 1) % 4 != 0:
+                return (
+                    f"its extension of {window['seconds']:g} s has frames + context = "
+                    f"{window['frames'] + window['context']}, which is not on the 4k+1 frame grid"
+                )
+
     return None
+
+
+def extensions_of(recipe: dict[str, Any]) -> list[dict[str, Any]]:
+    """The ``(seconds, frames, context)`` windows a recipe extends a clip by (phase 189, D5)."""
+    declared = recipe.get("extensions")
+
+    if not isinstance(declared, list):
+        return []
+
+    windows = []
+
+    for entry in declared:
+        if isinstance(entry, dict) and entry.get("seconds") and entry.get("frames") and entry.get("context"):
+            windows.append(
+                {"seconds": float(entry["seconds"]), "frames": int(entry["frames"]), "context": int(entry["context"])}
+            )
+
+    return windows
 
 
 _vram_total_mib: int | None = None
@@ -1343,6 +1379,13 @@ VARIATION = "variation"
 # own — a picture is an input, and 189's `video-edit` is a kind because a *clip* goes in.
 ANIMATE = "animate"
 
+# Phase 189, D1: a clip goes in. The three operations of the `video-edit` kind; the route and the mask choose.
+RESTYLE = "restyle"
+INPAINT = "inpaint"
+EXTEND = "extend"
+VIDEO_EDIT_OPERATIONS = (RESTYLE, INPAINT, EXTEND)
+KIND_VIDEO_EDIT = "video-edit"
+
 
 def operations_of(recipe: dict[str, Any]) -> list[str]:
     """
@@ -1359,7 +1402,11 @@ def operations_of(recipe: dict[str, Any]) -> list[str]:
         return [GENERATE]
 
     known = [str(entry).strip().lower() for entry in declared if isinstance(entry, str)]
-    return [operation for operation in (GENERATE, EDIT, VARIATION, ANIMATE) if operation in known] or [GENERATE]
+    return [
+        operation
+        for operation in (GENERATE, EDIT, VARIATION, ANIMATE, *VIDEO_EDIT_OPERATIONS)
+        if operation in known
+    ] or [GENERATE]
 
 
 def resolve_size(
@@ -1910,6 +1957,9 @@ def handle(request: Request):
     if op == MEDIA_VIDEO:
         return generate_video(request)
 
+    if op == KIND_VIDEO_EDIT:
+        return edit_video(request)
+
     if op == "pull":
         return pull(request)
 
@@ -1917,7 +1967,7 @@ def handle(request: Request):
         return delete(request)
 
     raise ToolError(
-        f"unknown op '{op}'; this tool does generate, video, edit, variation, pull and delete",
+        f"unknown op '{op}'; this tool does generate, video, video-edit, edit, variation, pull and delete",
         ERROR_INVALID_REQUEST,
     )
 
@@ -2450,6 +2500,408 @@ def generate_video(request: Request):
     }, [output]
 
 
+# ---- video to video (phase 189) ----------------------------------------------------------------
+
+
+GREY = 128  # what VACE reads as "make this"; upstream's own example fills with (128, 128, 128)
+
+
+def probe_clip(path: str) -> dict[str, Any]:
+    """
+    The source clip's size, rate and length, read by the ffmpeg 57 D2 pinned (D3). Nothing here decodes a frame:
+    ``read_frames`` yields its header first, and the generator is closed before the first picture.
+    """
+    import imageio_ffmpeg
+
+    reader = imageio_ffmpeg.read_frames(path)
+
+    try:
+        meta = next(reader)
+    except Exception as error:  # noqa: BLE001
+        raise ToolError(
+            f"the '{VIDEO_PART}' attachment is not a clip this worker can open ({type(error).__name__})",
+            ERROR_INVALID_REQUEST,
+        ) from error
+    finally:
+        reader.close()
+
+    size = meta.get("source_size") or meta.get("size")
+    duration = float(meta.get("duration") or 0.0)
+
+    if not size or duration <= 0:
+        raise ToolError(f"the '{VIDEO_PART}' attachment has no video stream with a length", ERROR_INVALID_REQUEST)
+
+    return {"width": int(size[0]), "height": int(size[1]), "fps": float(meta.get("fps") or 0.0), "seconds": duration}
+
+
+VIDEO_PART = "video"
+
+
+def read_clip(path: str, width: int, height: int, fps: float, limit: int | None = None) -> list[Any]:
+    """
+    The source's frames at the recipe's trained rate and the clip's size (D3). ffmpeg picks frames by time
+    (``fps``), so a 30 fps phone clip is not slowed down, and crops to the aspect before it scales (188 D3's
+    centre crop, in the decoder): the frames that reach memory are already the size the model takes.
+    """
+    import subprocess
+
+    import imageio
+    import numpy as np
+    from PIL import Image
+
+    ffmpeg = imageio.plugins.ffmpeg.get_exe()
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-i", path, "-an",
+        "-vf", f"fps={fps:g},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
+    ]
+
+    if limit is not None:
+        command += ["-frames:v", str(limit)]
+
+    command += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    completed = subprocess.run(command, capture_output=True, check=False)
+
+    if completed.returncode != 0:
+        raise ToolError(
+            f"could not read the clip (ffmpeg exit {completed.returncode}: "
+            f"{completed.stderr.decode(errors='replace').strip()[:300]})",
+            ERROR_INVALID_REQUEST,
+        )
+
+    frame_bytes = width * height * 3
+    count = len(completed.stdout) // frame_bytes
+    raw = np.frombuffer(completed.stdout[: count * frame_bytes], dtype=np.uint8).reshape(count, height, width, 3)
+    return [Image.fromarray(frame) for frame in raw]
+
+
+def fit_mask(mask: Any, width: int, height: int):
+    """
+    The selection at the clip's size: the same centre crop the frames took, then NEAREST, so a mask stays two
+    colours rather than growing a grey edge that half-selects (D4).
+    """
+    from PIL import Image
+
+    source_width, source_height = mask.size
+    target = width / height
+
+    if source_width / source_height > target:
+        crop_width = max(1, round(source_height * target))
+        left = (source_width - crop_width) // 2
+        mask = mask.crop((left, 0, left + crop_width, source_height))
+    else:
+        crop_height = max(1, round(source_width / target))
+        top = (source_height - crop_height) // 2
+        mask = mask.crop((0, top, source_width, top + crop_height))
+
+    return mask.resize((width, height), Image.NEAREST).point(lambda value: 255 if value >= 128 else 0)
+
+
+def clip_size(recipe: dict[str, Any], payload: dict[str, Any], source: dict[str, Any]) -> tuple[int, int]:
+    """The caller's size, or the recipe's first size in the source's orientation, checked against the list."""
+    if payload.get("width") is None or payload.get("height") is None:
+        landscape = source["width"] >= source["height"]
+
+        for entry in recipe.get("sizes") or []:
+            w, h = (int(part) for part in str(entry).lower().split("x"))
+
+            if (w >= h) == landscape:
+                return resolve_size(recipe, payload, fallback=(w, h))
+
+    return resolve_size(recipe, payload)
+
+
+def edit_duration(recipe: dict[str, Any], payload: dict[str, Any], available: int) -> int:
+    """
+    How many frames a restyle or an inpaint renders (D3): the duration asked for, or the longest offer the
+    source covers. A source longer than every offer is refused when no ``seconds`` was named — cutting it
+    silently would hand back a clip shorter than the one sent, which reads as a model that lost the ending.
+    """
+    pairs = durations_of(recipe)
+    fps = fps_of(recipe)
+    asked = payload.get("seconds")
+    offered = ", ".join(f"{pair['seconds']:g}" for pair in pairs)
+
+    if asked is not None:
+        for pair in pairs:
+            if abs(pair["seconds"] - float(asked)) < 1e-9:
+                if pair["frames"] > available:
+                    raise ToolError(
+                        f"the clip is {available / fps:.2f} s at {fps:g} fps, shorter than the {float(asked):g} s "
+                        f"asked for.",
+                        ERROR_INVALID_REQUEST,
+                    )
+
+                return pair["frames"]
+
+        raise ToolError(
+            f"'{recipe['id']}' cannot edit {float(asked):g} seconds. It offers: {offered}.",
+            ERROR_INVALID_REQUEST,
+        )
+
+    fitting = [pair for pair in pairs if pair["frames"] <= available]
+
+    if not fitting:
+        raise ToolError(
+            f"the clip is {available / fps:.2f} s, shorter than the shortest edit '{recipe['id']}' makes "
+            f"({pairs[0]['seconds']:g} s).",
+            ERROR_INVALID_REQUEST,
+        )
+
+    longest = max(pair["frames"] for pair in pairs)
+
+    if available > longest + fps / 2:
+        raise ToolError(
+            f"the clip is {available / fps:.2f} s and '{recipe['id']}' edits at most "
+            f"{max(pair['seconds'] for pair in pairs):g} s in one piece. Name \"seconds\" to edit the start of it "
+            f"({offered}), or cut it first.",
+            ERROR_INVALID_REQUEST,
+        )
+
+    return max(fitting, key=lambda pair: pair["frames"])["frames"]
+
+
+def extension_window(recipe: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """The extension window for the ``seconds`` asked for, or a refusal naming the list (D5)."""
+    windows = extensions_of(recipe)
+    asked = payload.get("seconds")
+
+    for window in windows:
+        if asked is not None and abs(window["seconds"] - float(asked)) < 1e-9:
+            return window
+
+    offered = ", ".join(f"{window['seconds']:g}" for window in windows) or "none"
+    raise ToolError(
+        f"'{recipe['id']}' cannot extend a clip by {asked} seconds. It extends by: {offered}.",
+        ERROR_INVALID_REQUEST,
+    )
+
+
+def keep_sound(ffmpeg: str, picture: str, source: str, path: str, shortest: bool) -> None:
+    """
+    The source's own sound under the new picture (D3: no new sound). ``1:a:0?`` so a silent source is a silent
+    clip, not an error; an extension's sound ends where the source did.
+    """
+    import subprocess
+
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", picture, "-i", source,
+               "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]
+
+    if shortest:
+        command.append("-shortest")
+
+    completed = subprocess.run(command + ["-movflags", "+faststart", path], capture_output=True, text=True, check=False)
+
+    if completed.returncode != 0:
+        raise ToolError(
+            f"could not keep the clip's sound (ffmpeg exit {completed.returncode}: "
+            f"{(completed.stderr or '').strip()[:300]})",
+            ERROR_INVALID_REQUEST,
+        )
+
+
+def edit_video(request: Request):
+    """
+    A clip in, a clip out (phase 189): restyled, edited under a mask, or extended, on a VACE pipeline.
+
+    Everything a caller can get wrong is read and refused BEFORE the model loads (188 D2's order): the clip is
+    probed and decoded, the mask read and fitted, the window chosen. The conditioning VACE takes is a clip and a
+    mask per frame — white is "make this", black is "keep this", and a pixel to be made is grey in the clip.
+    """
+    import torch
+    from PIL import Image
+
+    recipe, _ = recipe_for(request)
+
+    if not is_video(recipe):
+        raise ToolError(f"'{recipe['id']}' is not a video model.", ERROR_INVALID_REQUEST)
+
+    payload = request.payload or {}
+    operation = str(payload.get("operation") or "").lower()
+
+    if operation not in VIDEO_EDIT_OPERATIONS:
+        raise ToolError(
+            f"unknown video-edit operation '{operation}'; this tool does {', '.join(VIDEO_EDIT_OPERATIONS)}",
+            ERROR_INVALID_REQUEST,
+        )
+
+    require_operation(recipe, operation)
+    prompt = payload.get("prompt") or ""
+
+    if not prompt:
+        raise ToolError("prompt is required", ERROR_INVALID_REQUEST)
+
+    source_path = next((file.path for file in request.files if file.name == VIDEO_PART), None)
+
+    if source_path is None:
+        raise ToolError(f"no '{VIDEO_PART}' attachment arrived", ERROR_INVALID_REQUEST)
+
+    source = probe_clip(source_path)
+    width, height = clip_size(recipe, payload, source)
+    fps = fps_of(recipe)
+    defaults = recipe.get("defaults") or {}
+    steps = clamped_steps(recipe, payload)
+    guidance = payload.get("guidance")
+    guidance = float(guidance) if guidance is not None else float(defaults.get("guidance", 5.0))
+    require_guidance(recipe, guidance)
+    negative = resolve_negative(recipe, payload, guidance)
+
+    if operation == EXTEND:
+        if source["seconds"] > VIDEO_SOURCE_MAX_SECONDS:
+            raise ToolError(
+                f"the clip is {source['seconds']:.1f} s; an extension takes a clip of at most "
+                f"{VIDEO_SOURCE_MAX_SECONDS:g} s, because the whole clip comes back re-encoded with the new part.",
+                ERROR_INVALID_REQUEST,
+            )
+
+        window = extension_window(recipe, payload)
+        frames = read_clip(source_path, width, height, fps)
+
+        if len(frames) < window["context"]:
+            raise ToolError(
+                f"the clip is {len(frames) / fps:.2f} s; an extension continues from its last "
+                f"{window['context'] / fps:.2f} s, so it needs at least that much.",
+                ERROR_INVALID_REQUEST,
+            )
+
+        total = window["context"] + window["frames"]
+        grey = Image.new("RGB", (width, height), (GREY, GREY, GREY))
+        conditioning = frames[-window["context"]:] + [grey] * window["frames"]
+        masks = [Image.new("L", (width, height), 0)] * window["context"] + [Image.new("L", (width, height), 255)] * window["frames"]
+    else:
+        # Read one frame past the longest offer, so "longer than every offer" is visible without decoding a
+        # whole film into memory.
+        longest = max(pair["frames"] for pair in durations_of(recipe))
+        frames = read_clip(source_path, width, height, fps, limit=longest + int(fps))
+        total = edit_duration(recipe, payload, len(frames))
+        frames = frames[:total]
+        conditioning = frames
+        masks = None
+
+        if operation == INPAINT:
+            picture = input_image(request, "mask", 1)
+
+            if picture is None:
+                raise ToolError("an inpaint needs a 'mask' attachment", ERROR_INVALID_REQUEST)
+
+            if picture.size != (source["width"], source["height"]):
+                # 50 D2: a mask names which pixels, so it is never rescaled to fit a different picture.
+                raise ToolError(
+                    f"the mask is {picture.size[0]}x{picture.size[1]} and the clip is "
+                    f"{source['width']}x{source['height']}; a mask must be the clip's size.",
+                    ERROR_INVALID_REQUEST,
+                )
+
+            selected = fit_mask(to_inpaint_mask(picture, str(payload.get("mask_convention") or MASK_CONVENTION_OPENAI)), width, height)
+            grey = Image.new("RGB", (width, height), (GREY, GREY, GREY))
+            conditioning = [Image.composite(grey, frame, selected) for frame in frames]
+            masks = [selected] * total
+
+    seed = payload.get("seed")
+    seed = int(seed) if seed is not None else int(torch.seed() % (2 ** 31))
+
+    pipe, load_ms, evicted = load(recipe, accepted_licenses())
+    started = time.monotonic()
+
+    def on_step(_pipe, step, _timestep, kwargs):
+        request.progress(step + 1, total_steps=steps)
+        request.raise_if_cancelled()
+        return kwargs
+
+    arguments: dict[str, Any] = {
+        "prompt": prompt,
+        "video": conditioning,
+        "height": height,
+        "width": width,
+        "num_frames": total,
+        "num_inference_steps": steps,
+        "guidance_scale": guidance,
+        "generator": torch.Generator(device="cpu").manual_seed(seed),
+        "callback_on_step_end": on_step,
+    }
+
+    if masks is not None:
+        arguments["mask"] = masks
+
+    if negative:
+        arguments["negative_prompt"] = negative
+
+    if operation == RESTYLE and recipe.get("restyleConditioning") is not None:
+        # D2, found by rendering it: at full strength VACE reads the source frames as a control it must match and
+        # hands back the clip with its colours pushed — motion and style both kept. Weaker, the prompt reaches the
+        # palette and the texture while the motion still follows. An inpaint keeps full strength: the pixels
+        # outside the selection are meant to come back as they were.
+        arguments["conditioning_scale"] = float(recipe["restyleConditioning"])
+
+    produced = list(pipe(**arguments).frames[0])
+    generate_ms = (time.monotonic() - started) * 1000.0
+
+    if operation == EXTEND:
+        # D5: the stitched clip — the whole source at the recipe's rate and size, then the new frames.
+        # The pipeline answers float frames in [0, 1]; the source's are pictures, so they are put in that form
+        # first — export_to_video reads the first frame to decide how to convert every one of them.
+        import numpy as np
+
+        out_frames = [np.asarray(frame, dtype=np.float32) / 255.0 for frame in frames] + produced[window["context"]:]
+        denoised = total
+    else:
+        out_frames = produced
+        denoised = None
+
+    import imageio
+
+    output = request.output("video-0.mp4", "video/mp4")
+    picture_path = output.path + ".picture.mp4"
+
+    try:
+        export_video(out_frames, picture_path, fps)
+        keep_sound(imageio.plugins.ffmpeg.get_exe(), picture_path, source_path, output.path, shortest=operation != EXTEND)
+    finally:
+        try:
+            os.remove(picture_path)
+        except OSError:
+            pass
+
+    rendered = len(out_frames)
+    seconds = round(rendered / fps, 4)
+
+    # The model, the operation, the geometry and the seed. Never the prompt, the clip or the mask (rule 7).
+    log(
+        f"{request.model}: {operation}, {rendered} frames at {width}x{height}, {fps:g} fps ({seconds:g}s), "
+        f"{steps} steps over {total} frames on {_device} (load {load_ms / 1000:.1f}s, generate {generate_ms / 1000:.1f}s)"
+    )
+
+    video = {
+        "width": width,
+        "height": height,
+        "frames": rendered,
+        "fps": fps,
+        "seconds": seconds,
+        "seed": seed,
+        "steps": steps,
+        "operation": operation,
+    }
+
+    if denoised is not None:
+        video["denoisedFrames"] = denoised
+
+    return {
+        "model": request.model,
+        "steps": steps,
+        "device": _device,
+        "warnings": [],
+        "videos": [video],
+        "timing": {"loadMs": round(load_ms), "generateMs": round(generate_ms)},
+        "resident": resident(),
+        "evicted": evicted,
+        "quantization": recipe.get("quantization") or "none",
+    }, [output]
+
+
+# The longest source an extension takes: the whole clip comes back re-encoded, so this bounds the memory a
+# request can make this worker hold. 190 cuts longer clips into segments.
+VIDEO_SOURCE_MAX_SECONDS = 60.0
+
+
 # ---- editing (phase 50) ------------------------------------------------------------------------
 
 
@@ -2811,12 +3263,18 @@ def capability_frames(recipes: dict[str, dict[str, Any]], ready: list[str]) -> l
 
     # An encoder that is not there is checked once per declaration rather than per request: a node
     # that cannot write an mp4 declares no video at all (57 D8), so the hub never routes one here.
-    filming = [i for i in videos if GENERATE in operations_of(recipes[i])] if can_encode_video() else []
+    encodes = can_encode_video()
+    filming = [i for i in videos if GENERATE in operations_of(recipes[i])] if encodes else []
+
+    # Phase 189, D1: a recipe that takes a clip in is declared under the fourth kind, and only there unless it
+    # also generates — a model never run from text must never be routed a text clip.
+    cutting = [i for i in videos if set(VIDEO_EDIT_OPERATIONS) & set(operations_of(recipes[i]))] if encodes else []
 
     return [
         {"kind": "image", "models": generating},
         {"kind": "image-edit", "models": editable},
         {"kind": "video", "models": filming},
+        {"kind": KIND_VIDEO_EDIT, "models": cutting},
     ]
 
 
@@ -2826,7 +3284,8 @@ def describe_offering(recipes: dict[str, dict[str, Any]], ready: list[str]) -> s
     return (
         f"offering recipes: {', '.join(frames[0]['models']) or 'none'}"
         f" (editing: {', '.join(frames[1]['models']) or 'none'};"
-        f" video: {', '.join(frames[2]['models']) or 'none'})"
+        f" video: {', '.join(frames[2]['models']) or 'none'};"
+        f" video editing: {', '.join(frames[3]['models']) or 'none'})"
     )
 
 

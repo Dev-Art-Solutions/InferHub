@@ -165,8 +165,8 @@ public sealed class LocalImageJobRunner(
             // The same fork the hub makes, in the same words (phase-57 D10): one job model, two
             // renderings. A solo node and a hub choosing it differently is exactly the parity bug
             // ImageRenderer.Envelope exists to have already made impossible.
-            var outcome = job.Request is VideoGenerationRequest video
-                ? VideoRenderer.Render(result, video)
+            var outcome = CapabilityKinds.IsVideo(job.Request.Capability)
+                ? VideoRenderer.Render(result, job.Request)
                 : ImageRenderer.Render(result, job.Request, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
             logger.LogInformation(

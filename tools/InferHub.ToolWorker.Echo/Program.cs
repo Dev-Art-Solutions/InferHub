@@ -285,6 +285,12 @@ async Task HandleRequestAsync(JsonElement frame, CancellationToken cancellationT
         return;
     }
 
+    if (behaviour is null && capability is "video-edit")
+    {
+        await HandleVideoEditAsync(id, payload, frame, cancellationToken);
+        return;
+    }
+
     switch (behaviour)
     {
         case "chunks":
@@ -1264,6 +1270,121 @@ async Task HandleVideoAsync(string? id, JsonElement payload, JsonElement frame, 
             }
         },
         files = new object[] { new { name, mediaType = "video/mp4", path } }
+    });
+}
+
+// Phase 189: a clip in. The worker is the first thing that opens the clip and the mask (46 D6), so a test
+// proves both crossed the mesh by this fixture reading their headers: an mp4 it wrote, a PNG with alpha the
+// clip's size. Restyle and inpaint answer 81 frames; an extension answers the clip plus 64 (the stitched clip)
+// and says it denoised 81, so the meter's arithmetic has something to be wrong about.
+async Task HandleVideoEditAsync(string? id, JsonElement payload, JsonElement frame, CancellationToken cancellationToken)
+{
+    string? Attached(string role) =>
+        frame.TryGetProperty("files", out var attached) && attached.ValueKind is JsonValueKind.Array
+            ? attached.EnumerateArray()
+                .Where(file => file.TryGetProperty("name", out var n) && n.GetString() == role)
+                .Select(file => file.GetProperty("path").GetString())
+                .FirstOrDefault()
+            : null;
+
+    void Refuse(string message) => Send(new { type = "error", id, code = "invalid_request", message });
+
+    var operation = payload.ValueKind is JsonValueKind.Object && payload.TryGetProperty("operation", out var op) ? op.GetString() : null;
+
+    if (operation is not ("restyle" or "inpaint" or "extend"))
+    {
+        Refuse($"unknown video-edit operation '{operation}'");
+        return;
+    }
+
+    var clipPath = Attached("video");
+    var clip = clipPath is null ? null : Mp4.ReadHeader(await File.ReadAllBytesAsync(clipPath, cancellationToken));
+
+    if (clip is null)
+    {
+        Refuse(clipPath is null ? "no 'video' attachment arrived" : "the 'video' attachment is not a clip this worker can open");
+        return;
+    }
+
+    if (operation == "inpaint")
+    {
+        var maskPath = Attached("mask");
+        var mask = maskPath is null ? null : Png.ReadHeader(await File.ReadAllBytesAsync(maskPath, cancellationToken));
+
+        if (mask is null || !mask.Value.HasAlpha)
+        {
+            Refuse(maskPath is null ? "an inpaint needs a 'mask' attachment" : "this mask has no alpha channel");
+            return;
+        }
+
+        if (mask.Value.Width != clip.Value.Width || mask.Value.Height != clip.Value.Height)
+        {
+            Refuse($"the mask is {mask.Value.Width}x{mask.Value.Height} and the clip is {clip.Value.Width}x{clip.Value.Height}; a mask must be the clip's size.");
+            return;
+        }
+    }
+
+    const int Fps = 16;
+    var frames = 81;
+    int? denoised = null;
+
+    if (operation == "extend")
+    {
+        var asked = Decimal(payload, "seconds");
+
+        if (asked is not 4d)
+        {
+            Refuse($"'wan-edit-test' cannot extend a clip by {asked} seconds. It extends by: 4.");
+            return;
+        }
+
+        frames = clip.Value.Frames + 64;
+        denoised = 81;
+    }
+
+    var steps = Number(payload, "steps") ?? 30;
+    var scratch = frame.TryGetProperty("scratch", out var scratchField) ? scratchField.GetString() : null;
+
+    if (scratch is null)
+    {
+        Send(new { type = "error", id, message = "no scratch directory" });
+        return;
+    }
+
+    for (var step = 1; step <= steps; step++)
+    {
+        Send(new { type = "progress", id, step, totalSteps = steps });
+    }
+
+    var path = Path.Combine(scratch, "video-0.mp4");
+    await File.WriteAllBytesAsync(path, Mp4.Create(832, 480, frames, Fps), cancellationToken);
+
+    Send(new
+    {
+        type = "result",
+        id,
+        payload = new
+        {
+            model = frame.TryGetProperty("model", out var m) ? m.GetString() : null,
+            steps,
+            warnings = Array.Empty<string>(),
+            videos = new object[]
+            {
+                new
+                {
+                    width = 832,
+                    height = 480,
+                    frames,
+                    fps = (double)Fps,
+                    seconds = Math.Round(frames / (double)Fps, 4),
+                    seed = 4242L,
+                    steps,
+                    operation,
+                    denoisedFrames = denoised
+                }
+            }
+        },
+        files = new object[] { new { name = "video-0.mp4", mediaType = "video/mp4", path } }
     });
 }
 

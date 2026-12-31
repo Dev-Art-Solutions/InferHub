@@ -87,6 +87,73 @@ internal static class VideoEdge
             : (request, null);
     }
 
+    /// <summary>
+    /// Reads <c>POST /v1/videos/edits</c> or <c>/v1/videos/extensions</c> (phase 189, D2): multipart only, the clip
+    /// in <c>video</c>, an edit's mask in <c>mask</c>. Each part is under the attachment cap and both together under
+    /// <c>Images:MaxRequestBytes</c> (50 D4); every sentence is <see cref="VideoEditRequest"/>'s.
+    /// </summary>
+    public static async Task<(VideoEditRequest? Request, IResult? Refusal)> ReadEditAsync(
+        HttpContext httpContext,
+        bool extension,
+        CancellationToken cancellationToken)
+    {
+        var route = extension ? "/v1/videos/extensions" : "/v1/videos/edits";
+
+        if (!httpContext.Request.HasFormContentType)
+        {
+            return (null, ImageEndpointSupport.Error(
+                400, VideoEditRequest.JsonRefusal(route), OpenAiErrorTypes.InvalidRequest, param: VideoEditRequest.VideoPart));
+        }
+
+        IFormCollection form;
+
+        try
+        {
+            form = await httpContext.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (BadHttpRequestException ex)
+        {
+            return (null, ImageEndpointSupport.Error(400, ex.Message, OpenAiErrorTypes.InvalidRequest));
+        }
+
+        var cap = ImageEndpointSupport.AttachmentCap(httpContext);
+        var (video, videoRefusal) = await ImageEndpointSupport.PartAsync(form, VideoEditRequest.VideoPart, cap, cancellationToken);
+
+        if (videoRefusal is not null)
+        {
+            return (null, videoRefusal);
+        }
+
+        var (mask, maskRefusal) = await ImageEndpointSupport.PartAsync(form, VideoEditRequest.MaskPart, cap, cancellationToken);
+
+        if (maskRefusal is not null)
+        {
+            return (null, maskRefusal);
+        }
+
+        var total = (video?.Bytes.LongLength ?? 0) + (mask?.Bytes.LongLength ?? 0);
+        var limit = ImageEndpointSupport.Limits(httpContext).MaxRequestBytes;
+
+        if (total > limit)
+        {
+            return (null, ImageEndpointSupport.Error(
+                413, ImageEditRequest.TooLargeRequest(total, limit), OpenAiErrorTypes.InvalidRequest, param: VideoEditRequest.VideoPart));
+        }
+
+        var request = VideoEditRequest.TryParseForm(
+            extension,
+            name => form[name].FirstOrDefault(),
+            name => httpContext.Request.Headers.TryGetValue(name, out var values) ? values.ToString() : null,
+            video,
+            mask,
+            out var invalid,
+            out var invalidParam);
+
+        return request is null
+            ? (null, ImageEndpointSupport.Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam))
+            : (request, null);
+    }
+
     public static VideoLimits Limits(HttpContext httpContext)
     {
         var images = httpContext.RequestServices.GetRequiredService<IOptions<ImageEdgeOptions>>().Value;

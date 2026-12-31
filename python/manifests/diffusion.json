@@ -12,6 +12,10 @@
     {
       "kind": "video",
       "models": []
+    },
+    {
+      "kind": "video-edit",
+      "models": []
     }
   ],
   "command": ["/opt/inferhub/venv/bin/python", "-u", "/opt/inferhub/tools/diffusion_worker.py"],

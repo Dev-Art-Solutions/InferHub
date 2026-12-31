@@ -85,6 +85,18 @@ public static class CapabilityKinds
     public const string Video = "video";
 
     /// <summary>
+    /// Video to video (phase 189): a clip goes in and is restyled, edited under a mask, or extended.
+    /// </summary>
+    /// <remarks>
+    /// A kind of its own for 50 D1's reason: the router keys on <c>(kind, model)</c> and nothing else, and a
+    /// model that edits a clip but was never run from text must never be routed a text clip. The worker
+    /// declares it for the video recipes whose operations include <c>restyle</c>, <c>inpaint</c> or
+    /// <c>extend</c>. <see cref="IsVideo"/> answers for both kinds, because the job surface — an id, the
+    /// content route, the console's list — is the same for an edited clip as for a made one.
+    /// </remarks>
+    public const string VideoEdit = "video-edit";
+
+    /// <summary>
     /// Reranking a retrieved candidate set (phase 80). Declared by a tool runtime, exactly as the
     /// audio and image kinds are: a cross-encoder is a model, but not one with an Ollama shape, so
     /// it is a tool worker rather than a backend model. <see cref="Vector.IReranker"/> is the seam
@@ -122,7 +134,7 @@ public static class CapabilityKinds
     /// remarks on <see cref="NodeCapability"/>.
     /// </summary>
     public static bool IsWellKnown(string? kind) =>
-        kind is Chat or Embed or Transcribe or Speak or Image or ImageEdit or Video or Rerank or Score or Decide or LlamaCpp;
+        kind is Chat or Embed or Transcribe or Speak or Image or ImageEdit or Video or VideoEdit or Rerank or Score or Decide or LlamaCpp;
 
     /// <summary>
     /// Either image kind — the question everything that reasons about a <em>recipe</em> asks.
@@ -151,9 +163,12 @@ public static class CapabilityKinds
     public static bool IsGenerativeMedia(string? kind) =>
         IsImageKind(kind) || IsVideo(kind);
 
-    /// <summary>The video kind, as a predicate the job routes scope on (phase 57).</summary>
+    /// <summary>
+    /// Either video kind, as a predicate the job routes scope on (phase 57; <see cref="VideoEdit"/> since 189).
+    /// </summary>
     public static bool IsVideo(string? kind) =>
-        string.Equals(kind, Video, StringComparison.OrdinalIgnoreCase);
+        string.Equals(kind, Video, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(kind, VideoEdit, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The capability an Ollama-shaped job kind needs. <c>generate</c> and <c>chat</c> are both

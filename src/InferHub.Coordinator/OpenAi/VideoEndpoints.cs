@@ -43,6 +43,12 @@ public static class VideoEndpoints
     public static IEndpointRouteBuilder MapVideoEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost("/v1/videos", CreateAsync);
+
+        // Phase 189: OpenAI's two clip-in routes, with the clip as a part rather than a stored id (D2).
+        app.MapPost("/v1/videos/edits", (HttpContext httpContext, ImageJobRegistry jobs, INodeRegistry registry, CancellationToken cancellationToken)
+            => EditAsync(httpContext, jobs, registry, extension: false, cancellationToken));
+        app.MapPost("/v1/videos/extensions", (HttpContext httpContext, ImageJobRegistry jobs, INodeRegistry registry, CancellationToken cancellationToken)
+            => EditAsync(httpContext, jobs, registry, extension: true, cancellationToken));
         app.MapGet("/v1/videos/{id}", Get);
         app.MapGet("/v1/videos/{id}/content", Content);
         app.MapDelete("/v1/videos/{id}", Delete);
@@ -82,11 +88,27 @@ public static class VideoEndpoints
     {
         var (request, refusal) = await VideoEdge.ReadAsync(httpContext, cancellationToken);
 
-        if (refusal is not null)
-        {
-            return refusal;
-        }
+        return refusal ?? Submit(httpContext, jobs, registry, request!);
+    }
 
+    private static async Task<IResult> EditAsync(
+        HttpContext httpContext,
+        ImageJobRegistry jobs,
+        INodeRegistry registry,
+        bool extension,
+        CancellationToken cancellationToken)
+    {
+        var (request, refusal) = await VideoEdge.ReadEditAsync(httpContext, extension, cancellationToken);
+
+        return refusal ?? Submit(httpContext, jobs, registry, request!);
+    }
+
+    /// <summary>
+    /// Admits, routes and queues a clip, made or edited: one path, so an edit is metered, refused and queued
+    /// exactly as a clip from text is (57 D2).
+    /// </summary>
+    private static IResult Submit(HttpContext httpContext, ImageJobRegistry jobs, INodeRegistry registry, IImageRequest request)
+    {
         var client = BearerApiKeyMiddleware.ClientOf(httpContext);
 
         // The quota is megapixel-steps, because it is the same card an image spends (57 D6). A video
@@ -96,7 +118,7 @@ public static class VideoEndpoints
         // And seconds beside it, because the meter has reported both since phase 57 and only one of
         // them was ever a gate (59 D3). Both are checked; whichever is exhausted names itself.
         var admission = httpContext.RequestServices.GetRequiredService<AdmissionControl>()
-            .TryAdmit(client, request!.Model, UsageUnits.MegapixelSteps, UsageUnits.VideoSeconds);
+            .TryAdmit(client, request.Model, UsageUnits.MegapixelSteps, UsageUnits.VideoSeconds);
 
         if (!admission.Allowed)
         {

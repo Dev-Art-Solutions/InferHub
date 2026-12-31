@@ -285,7 +285,7 @@ public class RecipeCatalogueTests : IDisposable
         Assert.Equal(
             [
                 "cogvideox-2b", "flux-schnell", "kandinsky6-lite", "lcm-dreamshaper", "qwen-360", "qwen-image", "sd15",
-                "sd35-medium", "sdxl", "sdxl-turbo", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan2.2-ti2v-5b"
+                "sd35-medium", "sdxl", "sdxl-turbo", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan-vace-1.3b", "wan2.2-ti2v-5b"
             ],
             shipped.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray());
 
@@ -306,8 +306,12 @@ public class RecipeCatalogueTests : IDisposable
         Assert.True(shipped["wan2.2-ti2v-5b"].Permissive);
         Assert.Equal("none", shipped["kandinsky6-lite"].Quantization);
         Assert.Equal("none", shipped["wan2.2-ti2v-5b"].Quantization);
+
+        // Phase 189's clip-to-clip recipe: Apache-2.0, unquantized, in the same catalogue behind the same gates.
+        Assert.True(shipped["wan-vace-1.3b"].Permissive);
+        Assert.Equal("none", shipped["wan-vace-1.3b"].Quantization);
         Assert.Equal(
-            ["cogvideox-2b", "kandinsky6-lite", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan2.2-ti2v-5b"],
+            ["cogvideox-2b", "kandinsky6-lite", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan-vace-1.3b", "wan2.2-ti2v-5b"],
             shipped.Values.Where(r => r.IsVideo).Select(r => r.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray());
 
         // PHASE 58, D6 — the first recipe this project ships that does NOT fit a 24 GB card, named

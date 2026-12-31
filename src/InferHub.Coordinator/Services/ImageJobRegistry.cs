@@ -331,8 +331,8 @@ public sealed class ImageJobRegistry
             // the retention and the archive are the same for a clip as for a picture; what differs is
             // the envelope a client reads and the second unit a video meters, and both of those live
             // in a renderer rather than in a second registry.
-            var outcome = job.Request is VideoGenerationRequest video
-                ? VideoRenderer.Render(result, video)
+            var outcome = CapabilityKinds.IsVideo(job.Request.Capability)
+                ? VideoRenderer.Render(result, job.Request)
                 : ImageRenderer.Render(result, job.Request, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
             logger.LogInformation(

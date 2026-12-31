@@ -1,0 +1,36 @@
+{
+  "id": "wan-vace-1.3b",
+  "notes": "Phase 189, video to video. Read out of the pinned diffusers==0.44.0 wheel and this repo's own configs: (a) ONE PIPELINE, THREE OPERATIONS: WanVACEPipeline takes a conditioning clip and a mask per frame - white is 'make this', black is 'keep this' - and upstream's own example fills what is to be made with grey (128, 128, 128). Restyle is the clip with no mask (every pixel made again, the clip as the control signal), inpaint is the clip with the selected area grey and white in the mask, extend is the clip's last 17 frames kept and 64 grey ones after them. (b) THE VAE LOADS IN FLOAT32 under a bfloat16 transformer, as every Wan 2.1 recipe here does (57 D1). (c) flow_shift 3.0 is already in scheduler/scheduler_config.json (UniPCMultistepScheduler), the 480p value, so no schedulerFlowShift is set. (d) THE ENCODER IS UMT5-XXL again: the 1.3B is the transformer plus 15 VACE blocks; the repo is ~19 GB on disk, fp32. (e) sides divide by 16 and frames sit on a 4k+1 grid, as the T2V 1.3B's; 81 frames at 16 fps is 5.0625 s and the extension window is 17 + 64 = 81. (f) MEASURED in phase 189 on a 3090 Ti with cpuOffload on: restyle, inpaint and extend at 81 frames peaked at 15 965-16 054 MiB on the card with ~0.9 GB held by other programs, about 690 s each at 30 steps; resident, the restyle peaked at 23.5 GB, the card's edge. (g) restyleConditioning 0.5 was chosen by watching: 1.0 copies the clip with pushed colours, 0.4 turned the dragon's tail into a flower, 0.3 turned its wings to smoke.",
+  "media": "video",
+  "repo": "Wan-AI/Wan2.1-VACE-1.3B-diffusers",
+  "revision": "ec4d2cb062b548996b179d493fdd05340de702a1",
+  "pipeline": "WanVACEPipeline",
+  "vaeClass": "AutoencoderKLWan",
+  "license": {
+    "id": "Apache-2.0",
+    "permissive": true,
+    "url": "https://huggingface.co/Wan-AI/Wan2.1-VACE-1.3B-diffusers"
+  },
+  "operations": ["restyle", "inpaint", "extend"],
+  "defaults": { "steps": 30, "guidance": 5.0, "size": "832x480", "seconds": 5 },
+  "sizes": ["832x480", "480x832"],
+  "fps": 16,
+  "durations": [
+    { "seconds": 2, "frames": 33 },
+    { "seconds": 3, "frames": 49 },
+    { "seconds": 4, "frames": 65 },
+    { "seconds": 5, "frames": 81 }
+  ],
+  "extensions": [
+    { "seconds": 4, "frames": 64, "context": 17 }
+  ],
+  "restyleConditioning": 0.5,
+  "maxSteps": 50,
+  "vramMiB": 15500,
+  "vaeTiling": true,
+  "cpuOffload": true,
+  "dtype": "bfloat16",
+  "vaeDtype": "float32",
+  "quantization": "none",
+  "cpuViable": false
+}

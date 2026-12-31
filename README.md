@@ -259,6 +259,8 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 182 | [Signed statements: one line per period, a proof per account](#signed-statements-one-line-per-period-a-proof-per-account-v3143) — `Community:Statements`: when a period ends the coordinator signs its whole book — the last entry, its hash and a tree over every balance — and each account proves its own line; `POST /api/admin/community/withdraw` writes a payout back; 175–181 checked again on the published images (done) | `v3.143.0` |
 | 186 | [A queue for pictures and clips that knows what is urgent](#the-queue-is-in-order-and-one-blocked-job-does-not-stop-it) — a job no free machine can take no longer stops the ones behind it, every free machine is used, and with `Priority:Enabled` pictures and clips go in class order (done) | `v3.147.0` |
 | 187 | [Several services on one card, freed by need](#several-services-on-one-card-freed-by-need-v3148) — `Node:OnDemand:BudgetMiB` and a figure per service: they stay side by side while they fit, and the idle one with the lowest class and the oldest use goes first (done) | `v3.148.0` |
+| 188 | [A clip from a picture, and a clip with sound](#a-clip-from-a-picture-and-a-clip-with-sound-v3149) — OpenAI's `input_reference` on `POST /v1/videos`, `kandinsky6-lite` (with sound) and `wan2.2-ti2v-5b` (720p), encoders kept off the card (done) | `v3.149.0` |
+| 189 | [A clip in, a clip out](#a-clip-in-a-clip-out-restyle-inpaint-extend-v3150) — `POST /v1/videos/edits` and `/v1/videos/extensions` with the clip as a file: restyled, edited under a mask, or four seconds longer, on `wan-vace-1.3b` (done) | `v3.150.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -4210,6 +4212,71 @@ second spends 40 s before the first step instead of 207. Wan 2.2 at 1280×704 is
 The `:diffusion` image moved to `diffusers` 0.44 and `transformers` 5 for these, and the recipes
 that shipped before were rendered again on the published image before this was written.
 
+### A clip in, a clip out: restyle, inpaint, extend (v3.150)
+
+OpenAI's Videos API defined two more routes, `POST /videos/edits` and `POST /videos/extensions`.
+Both name the source clip as `{"video": {"id": …}}`, a video the vendor kept. This hub keeps no
+finished clip (it is handed out once), so the same routes take the **file**, as `multipart/form-data`
+with the clip in a `video` part:
+
+```bash
+# restyle: the same motion, a new look
+curl -s http://localhost:5080/v1/videos/edits -H "Authorization: Bearer $KEY" \
+  -F model=wan-vace-1.3b -F video=@dragon.mp4 \
+  -F prompt="a red dragon on a pile of gold in a sunlit cave, an oil painting"
+
+# inpaint: redraw only what the mask selects (transparent = redraw, OpenAI's convention)
+curl -s http://localhost:5080/v1/videos/edits -H "Authorization: Bearer $KEY" \
+  -F model=wan-vace-1.3b -F video=@dragon.mp4 -F mask=@flowers.png \
+  -F prompt="a red dragon on gold coins in a sunlit cave, a grassy river bank"
+
+# extend: the whole clip back, with four new seconds after it
+curl -s http://localhost:5080/v1/videos/extensions -H "Authorization: Bearer $KEY" \
+  -F model=wan-vace-1.3b -F video=@boat.mp4 -F seconds=4 \
+  -F prompt="the paper boat drifts on, the camera keeps moving"
+```
+
+Each answer is an ordinary video object. Poll it and fetch `/content` once, as with any clip. A
+JSON body, a stored-video id included, is a `400` that says to send the file.
+
+- **One picture masks every frame.** It must be the clip's size, and it is cropped and scaled with
+  the frames. `X-InferHub-Mask-Convention: luminance` takes a white-is-change mask instead.
+- **The clip is read at the model's rate and size.** A 30 fps phone clip is picked by time, not
+  slowed down, and centre-cropped to 832×480 or 480×832. An edit renders 2–5 s. A longer source is
+  refused unless `seconds` says how much of its start to edit.
+- **An extension returns the source plus 4 s**, and is billed for the 81 frames the model actually
+  denoised (the last second of the source and the four new ones), not for the clip it returns.
+- **The source's sound is kept** under the new picture; an extension is silent after it ends.
+
+| Recipe | Geometry | Clock | Operations | VRAM | Download |
+|---|---|---|---|---|---|
+| `wan-vace-1.3b` | 832×480 / 480×832 | 16 fps, 2–5 s edits, +4 s | restyle, inpaint, extend | ~15.5 GB, encoder off the card | ~19 GB |
+
+`video-edit` is a capability of its own beside `video`: a model that edits clips is never sent a
+text-to-video request, and `Node:Capabilities:Disabled` can turn either off.
+
+**What it does well and what it does not**, from watching every clip on a 3090 Ti:
+
+- **Restyle keeps the motion and changes the look.** The dragon clip came back with the same camera, the
+  same wing beats and the same dragon in every frame, in heavy, saturated paint. It changes the palette
+  and the texture. It did not produce the named medium: a prompt that asked for watercolour got paint.
+- **Inpaint fills the selection from the scene around it, with no seam.** A mask over the flowers on a
+  river bank came back as grass, and a mask over part of a stream came back as more water. Outside the
+  mask the frames are unchanged. It did not add the thing a prompt asked for: a campfire on the bank and
+  lava in the stream were tried three times (guidance 5 and 8), and none appeared. Use it to remove or
+  replace with background, not to add an object.
+- **An extension continues the clip with no visible join.** The scene and the light carry on. Over four
+  new seconds a paper boat changed shape, so read long extensions as a continuation of the scene, not
+  of every object in it.
+
+| 81 frames, 832×480, 30 steps | Wall | Peak on the card |
+|---|---|---|
+| restyle | 705 s | 16 054 MiB |
+| inpaint | 682 s | 15 965 MiB |
+| extend (+64 frames, 145 back) | 697 s | 16 016 MiB |
+
+About 0.9 GB of each peak is other programs. A 2-second edit (33 frames) takes about 190 s.
+
 ### Usage, and the two units
 
 A video meters **both**: `megapixel_steps` — `width × height × frames × steps / 1e6`, because a
@@ -4248,7 +4315,8 @@ twice against one card; that is a phase, not a JSON file. **No listing on `/v1/v
 the capability to fetch the bytes, so the dialect's enumeration stays a `501` that says why, and the
 console's listing is a client-scoped route of our own. **`wan-t2v-14b-720p` and `cogvideox-2b` have still not been run here**: what is said about those two
 comes from their configs, their model cards and the pinned `diffusers` wheel. `wan-t2v-1.3b` was
-watched in v3.28 and the two v3.149 recipes before they shipped.
+watched in v3.28, the two v3.149 recipes before they shipped, and `wan-vace-1.3b` in v3.150. **No
+moving mask and no 14B VACE yet**: one picture masks every frame, and the bigger model has not been run here.
 
 ## Configure the fleet, not the boxes (v3.11+)
 

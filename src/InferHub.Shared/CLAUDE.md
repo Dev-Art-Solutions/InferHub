@@ -735,7 +735,11 @@ at 16 fps is 5.0625 s while OpenAI's `seconds` is a small integer — the label 
 **response reports the measurement**. An unoffered value is refused naming the list, never rounded
 (49 D3). **Phase 188:** the same parser reads a multipart body, so OpenAI's `input_reference` (the picture a clip
 starts from) travels as the `image` attachment with `has_image: true`; a picture named in a JSON body is a 400. The
-decisions are in `python/CLAUDE.md`, phase 188.
+decisions are in `python/CLAUDE.md`, phase 188. **Phase 189:** `POST /v1/videos/edits` and `/v1/videos/extensions` read
+multipart through one parser, `VideoEditRequests.cs`. A `video-edit` job is an `IImageRequest` like the rest, and the
+clip travels as the `video` part. OpenAI's `{"video": {"id": …}}` is a 400 that says to send the file, because no
+finished clip is kept to edit by id (47 D6, 56 D3). An extension is metered on the worker's `denoisedFrames`. The
+decisions are in `python/CLAUDE.md`, phase 189.
 
 **D4 — Two units on one job, and the quota is the one the card actually spends.**
 `UsageUnitKinds.VideoSeconds` joins `MegapixelSteps` rather than replacing it — phase 42's audio

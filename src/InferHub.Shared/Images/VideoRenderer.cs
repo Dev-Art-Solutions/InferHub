@@ -33,7 +33,7 @@ public static class VideoRenderer
     /// inlined in the video object — OpenAI's dialect fetches them from <c>/content</c>, which is the
     /// one place 46 D5's "no URL" refusal and this API's shape agree without argument.
     /// </summary>
-    public static ImageOutcome Render(ToolResult result, VideoGenerationRequest request)
+    public static ImageOutcome Render(ToolResult result, IImageRequest request)
     {
         if (ImageRenderer.Failure(result) is { } failure)
         {
@@ -94,7 +94,7 @@ public static class VideoRenderer
     /// </remarks>
     public static double MegapixelSteps(GeneratedVideo? video) =>
         video is { Size: { } size, Steps: > 0, Frames: > 0 }
-            ? size.Megapixels * video.Frames.Value * video.Steps!.Value
+            ? size.Megapixels * (video.DenoisedFrames is > 0 ? video.DenoisedFrames.Value : video.Frames.Value) * video.Steps!.Value
             : 0d;
 
     /// <summary>
@@ -309,7 +309,8 @@ public sealed record VideoWorkerReport(int? Steps, GeneratedVideo? Video, IReadO
                         Long(element, "seed"),
                         Int(element, "frames"),
                         Number(element, "fps"),
-                        Number(element, "seconds"));
+                        Number(element, "seconds"),
+                        Int(element, "denoisedFrames"));
                 }
             }
 
@@ -355,6 +356,8 @@ public sealed record VideoWorkerReport(int? Steps, GeneratedVideo? Video, IReadO
 /// <summary>
 /// One clip as the worker described it. <see cref="Seconds"/> is <c>frames / fps</c> computed where
 /// both are known — by the worker, which is the only place that knows what the encoder was told.
+/// <see cref="DenoisedFrames"/> is said only when it differs from <see cref="Frames"/> (phase 189, D5): an
+/// extension returns the source re-encoded and the new frames, and only the window was on the card.
 /// </summary>
 public sealed record GeneratedVideo(
     ImageSize? Size,
@@ -362,4 +365,5 @@ public sealed record GeneratedVideo(
     long? Seed,
     int? Frames,
     double? Fps,
-    double? Seconds);
+    double? Seconds,
+    int? DenoisedFrames = null);

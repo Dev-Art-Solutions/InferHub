@@ -56,6 +56,9 @@ internal static class ImageFixture
     /// <summary>The fixture's video recipe (phase 57). Declared only when a test asks for it.</summary>
     public const string VideoModel = "wan-test";
 
+    /// <summary>The fixture's clip-to-clip recipe (phase 189), declared beside <see cref="VideoModel"/>.</summary>
+    public const string VideoEditModel = "wan-edit-test";
+
     /// <summary>A geometry the fixture's video recipe offers — and a multiple of 16, unlike <see cref="Size"/>.</summary>
     public const string VideoSize = "832x480";
 
@@ -91,6 +94,9 @@ internal static class ImageFixture
         if (video)
         {
             capabilities.Add(new { kind = "video", models = new[] { VideoModel } });
+
+            // Phase 189. A second video kind, because a clip goes in.
+            capabilities.Add(new { kind = "video-edit", models = new[] { VideoEditModel } });
         }
 
         directory.WriteManifest("diffusion.json", new

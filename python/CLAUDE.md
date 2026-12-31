@@ -901,3 +901,53 @@ nobody here has measured how much.
 
 **`fixedGuidance`** refuses any other guidance before the load: Kandinsky's PiFlow scheduler raises at anything but
 1.0, after the weights are in.
+
+### Phase 189 (video to video: a clip restyled, edited under a mask, or extended) — also load-bearing
+
+**D1 — `video-edit` is a kind of its own, declared for a video recipe whose `operations` name `restyle`, `inpaint` or
+`extend`.** 50 D1's argument: the router keys on `(kind, model)` (40 D1), and a model that edits clips must never be
+sent a clip to make from text. `capability_frames` sends a fourth frame, empty included, and only when the node can
+encode (57 D2). `CapabilityKinds.IsVideo` answers for both kinds, because the job surface, the console and the licence
+gate treat an edit as a video. **Rejected: a flag on `video`.**
+
+**D2 — Restyle hands VACE the source frames at `restyleConditioning` (0.5), found by rendering it.** At VACE's default
+strength the source frames are a control the model has to match. The first 81-frame restyle came back as the dragon
+clip with its colours pushed, motion and style both kept. A 2-second clip was then rendered at five settings and
+watched. Edges (a Sobel map) gave glowing contours, and grey frames (VACE's colourisation task) gave the source back
+recoloured. RGB at 0.5 changed the palette and the texture and kept the dragon whole. At 0.4 the tail became a flower,
+and at 0.3 the wings turned to smoke. **An inpaint keeps full strength**, because the pixels outside the selection are
+meant to come back as they were. **Rejected: a caller's strength header** — nobody has measured a range that is safe
+beyond these five points.
+
+**D3 — The node decodes with the ffmpeg 57 D2 pinned, and every refusal comes before the load.** ffmpeg picks frames by
+time (`fps=`), so a 30 fps phone clip is not slowed down. It crops to the clip's aspect before scaling (188 D3, in the
+decoder), so only frames of the size the model takes reach memory. The worker refuses a mask of another size, a source
+longer than the longest offer by more than half a second when no `seconds` is named, an unoffered extension, and an
+extension source over 60 s. It refuses each one by name and costs nothing but the refusal. The sound is the source's,
+mapped with `1:a:0?`, so a silent source gives a silent clip.
+
+**D4 — The mask is OpenAI's convention, the clip's size, and then the frames' own crop, scaled NEAREST.** It is
+`to_inpaint_mask` (50 D2), and it stays two colours. A grey edge would half-select. The selection is grey 128 in the
+conditioning frames and white in VACE's mask, which is what upstream trained on.
+
+**D5 — An extension renders `context + frames` and returns the stitched clip, billed on what it denoised.** The last 17
+source frames are kept (mask black) and 64 grey ones follow (mask white): 81, on the 4k+1 grid. A recipe whose window is
+off the grid is withdrawn, because the pipeline would round it and the stitch would gain or lose a frame. The answer is
+the whole source at the recipe's rate and size, then the new frames. `denoisedFrames` reaches `VideoRenderer`, so
+re-encoding the source costs no megapixel-steps.
+
+**`cpuOffload` again, for 188 D5's reason, measured.** With every component resident, the 81-frame restyle peaked at
+23.5 GB on the card, its edge. With offload it peaked at 16.0 GB in the same 705 s. A test script with everything
+resident and no VAE tiling ran at 100% and 181 W for 20 minutes on 33 frames, without an error. That is how Windows
+behaves when it spills into shared memory. With offload the same 33 frames took 3 minutes. `vramMiB` is 15 500, because the three 81-frame runs peaked
+at 15 965–16 054 MiB with about 0.9 GB held by other programs.
+
+**Inpaint fills; it does not add.** A mask over a stream came back as water, and a mask over a flowered bank came back
+as grass, both with no seam, while lava and a campfire named in the prompt never appeared (three tries, guidance 5 and
+8). The docs say "remove or replace with background". **Rejected: lowering the inpaint's conditioning** as restyle
+does, because the pixels outside the mask are the half that worked.
+
+> **What was not established:** the 14B VACE, a moving mask, a portrait source, and a long extension's objects (a paper
+> boat changed shape over four new seconds; the scene and the light carried on). "Watercolour" came through as paint:
+> 1.3B restyles palette and texture, not a named medium. The sound was checked as a stream that is present (a 440 Hz
+> tone source, AAC under the new picture), not listened to.
