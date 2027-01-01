@@ -262,7 +262,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 188 | [A clip from a picture, and a clip with sound](#a-clip-from-a-picture-and-a-clip-with-sound-v3149) — OpenAI's `input_reference` on `POST /v1/videos`, `kandinsky6-lite` (with sound) and `wan2.2-ti2v-5b` (720p), encoders kept off the card (done) | `v3.149.0` |
 | 189 | [A clip in, a clip out](#a-clip-in-a-clip-out-restyle-inpaint-extend-v3150) — `POST /v1/videos/edits` and `/v1/videos/extensions` with the clip as a file: restyled, edited under a mask, or four seconds longer, on `wan-vace-1.3b` (done) | `v3.150.0` |
 | 190 | [One long clip, many machines](#one-long-clip-many-machines-v3151) — `Images:Video:Segments`: a restyle or inpaint longer than the model's longest clip is cut into overlapping segments, each a job for any machine with the model, and joined on one of them; a machine lost mid-way costs its segment, not the clip (done) | `v3.151.0` |
-| 191 | [A clip and a voice in, the mouth following the voice](#lip-sync-a-clip-and-a-voice-in-v3152) — `POST /v1/videos/lipsync` on `musetalk-1.5`: the clip as long as the voice, off until the owner turns it on, `consent=true` on every request, marked as made by AI in the file; a long voice cut into segments (done) | `v3.152.0` |
+| 191 | [A clip and a voice in, the mouth following the voice](#lip-sync-a-clip-and-a-voice-in-v3152) — `POST /v1/videos/lipsync` on `musetalk-1.5`: the clip as long as the voice, off until the owner turns it on, `consent=true` on every request, marked as made by AI in the file; a long voice cut into segments; the mouth sharpened by GFPGAN if the owner sets `Sharpen` (done) | `v3.152.0`, `v3.152.1` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -4376,8 +4376,24 @@ EU AI Act's rule on deepfakes, or for your country's, is a question for a lawyer
 3.0 GB peak, 22 s from submit to done. The same clip in three segments came out within about 1/255 a
 pixel of the whole one, with nothing visible at the cuts. The mouth opens on the words and closes in
 the pauses (measured: the lip opening follows the voice's loudness at r = 0.48, against 0.05 for the
-clip without lip sync). The beard and chin come back slightly softer than the rest of the frame.
+clip without lip sync). The beard and chin come back slightly softer than the rest of the frame; the
+next paragraph is the fix.
 **Not tried yet**: a real person's face and voice, a face turned to the side, and several faces.
+
+**A sharper mouth, if you want it (v3.152.1).** MuseTalk draws the face at 256×256, so the mouth,
+teeth and beard come back soft. One node key runs GFPGAN v1.4 (Apache-2.0) over each generated face
+at 512×512 before it is pasted back, mixed over MuseTalk's face by the amount you set:
+
+```json
+"Tools": { "Image": { "LipSync": { "Enabled": true, "Sharpen": 0.7 } } }
+```
+
+`0`, the default, is off: nothing is downloaded or run, and the answer is exactly what v3.152.0 made.
+`0.7` is sharp and keeps some of the beard's own texture; `1` is GFPGAN's face alone. Turning it on
+fetches one 350 MB file once (pinned by sha256, through the hub's relay on a sealed node), so it needs
+`Tools:AllowModelDownload` or the file already in the cache. On the same clip: 22.5 s instead of
+16.2 s, 335 MiB more at the peak, and the sync unchanged (r = 0.49). GFPGAN draws the face it
+expects, which is why it is off by default: check that a real person still looks like themselves.
 
 ### Usage, and the two units
 
