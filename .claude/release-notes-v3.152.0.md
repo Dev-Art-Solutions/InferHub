@@ -88,7 +88,24 @@ Both answers carried the AAC voice, 10.56 s, and the AI mark in `comment`, `desc
 
 ## Checked on the published image
 
-_Filled in after the image is published._
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.152.0` (digest `sha256:61956736…`) and
+`inferhub-node:3.152.0-diffusion` (digest `sha256:0d1fee3e…`) were pulled, both with revision label `a2a160c`, and run in
+Docker on one network: the hub with segments on and a client key, a meshed node on the RTX 3090 Ti with lip sync on, the
+`musetalk` licence accepted and the weights mounted.
+
+- The image's own `musetalk-1.5.json` was byte-identical to the one the rig used; the node verified the weights and
+  offered `lip sync: musetalk-1.5` under CUDA.
+- The same clip and voice through the hub: 169 frames, all with a face, load 30.0 s (cold, in the container), generate
+  15.9 s, 46 s from submit to done. The answer: 480×832, 16 fps, 10.56 s, AAC voice, `ai_generated=true`.
+- Against the Windows run from source: within about 1/255 a pixel on every frame (max 0.99, mean 0.76 of 255). The sync
+  measure: r = 0.474 at zero shift; quiet frames 0.010, loud 0.037.
+- A request without `consent` was a 400. Neither filename appeared in the hub's log.
+- **Found while checking:** with `Tools:AllowModelDownload=true` and the image's whole catalogue, the node starts fetching
+  every other recipe's weights too. That is the documented behaviour of that key, not a lip-sync bug, but it is the wrong
+  setting for a check: the node was stopped after a few seconds and restarted with a recipe directory holding only
+  `musetalk-1.5`, and the partial download was deleted.
+
+The containers, the network and both images were removed afterwards.
 
 ## What was not established
 
