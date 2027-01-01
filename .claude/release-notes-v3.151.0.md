@@ -90,6 +90,25 @@ card held by other programs.
 | restyle, 9 s with a 440 Hz track | 144 frames (before the rounding fix) | 2 × 81 (0 and 63: one overlap of 18 frames) | 1 836 s | 17 329 MiB | Segment 0: load 31.6 s, generate 669 s. The node killed at 68%, started again; segment 1 sent again (after the wake), generate 694 s; join 1.9 s; billed 1 940.9 megapixel-steps = two segments. Two palettes, see above. Sound track present |
 | restyle, 4 s, a rig-only recipe with 2 s segments | 64 frames | 3 × 33 (0, 25, 31) | 596 s | 16 125 MiB | 196, 194, 184 s; join 2.5 s; billed 1 186.1 = three segments. One palette; a brief double outline of the boat in the overlaps. Sound track present |
 
+## Checked on the published image
+
+`ghcr.io/dev-art-solutions/inferhub-coordinator:3.151.0` and `inferhub-node:3.151.0-diffusion` (digest
+`sha256:ae20a3d3…`) were pulled, both with revision label `bf315d2`, and run in Docker on one network: the
+hub with `Images:Video:Segments:Enabled=true`, and a meshed node on the RTX 3090 Ti with the weights mounted,
+downloads off, and a test recipe whose longest clip is 2 seconds.
+
+- The node offered `video editing: wan-vace-1.3b` from the mounted recipe.
+- A 4-second restyle of the paper-boat clip with a test tone was planned on the node as **3 segments of up to
+  33 frames over 64, overlap 8** (starts 0, 25, 31, so frames 31–32 are in all three). All three segments came back
+  and were joined: 635 s in all, a peak of 16 140 MiB on the card. The answer was 832x480, 16 fps, 4.00 s, with
+  the AAC track.
+- Watched: one palette across all three segments, the boat's motion continuous through both joins and the
+  three-way overlap. The boat has a doubled outline through the overlap frames, the shape difference already
+  named above.
+- The prompt did not appear in either container's log.
+
+The containers, the network and both images were removed afterwards.
+
 ## What was not established
 
 - **No speed figure.** One card here. Two nodes over one card prove the segments travel and a loss is survived, not that
