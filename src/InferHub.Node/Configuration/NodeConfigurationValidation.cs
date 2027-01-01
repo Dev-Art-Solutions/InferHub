@@ -384,6 +384,14 @@ public sealed class ToolOptionsValidator : IValidateOptions<ToolOptions>
                 $"{ToolOptions.SectionName}:Image:{nameof(ImageToolOptions.ResidentRecipes)} must be >= 1 (got {options.Image.ResidentRecipes}); a worker that may hold no model can serve nothing.");
         }
 
+        if (!(options.Image.LipSync.Sharpen is >= 0 and <= 1))
+        {
+            // Refused rather than clamped: 7 meant 0.7 or it meant "a lot", and either guess is ours, not the owner's.
+            failures.Add(
+                $"{ToolOptions.SectionName}:Image:LipSync:{nameof(LipSyncToolOptions.Sharpen)} must be between 0 (off, the default) " +
+                $"and 1 (got {options.Image.LipSync.Sharpen.ToString(System.Globalization.CultureInfo.InvariantCulture)}).");
+        }
+
         if (!InferHub.Shared.Images.SeamRepairModes.IsCeiling(options.Image.SeamRepair))
         {
             // Refused rather than read as `off`, because the two mistakes it catches are opposite:

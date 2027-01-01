@@ -912,6 +912,12 @@ def ready_marker(recipe: dict[str, Any]) -> str:
             adapter_fingerprint(recipe),
         ]
     )
+
+    # v3.152.1: a lip-sync recipe proved without its restorer is not ready once the owner turns sharpening on, so the
+    # fetch runs again, downloads GFPGAN and proves the load with it — rather than the first request failing offline.
+    if lipsync.is_lipsync(recipe) and lipsync.sharpens(recipe):
+        name += "-sharpen"
+
     return os.path.join(hf_home(), ".inferhub-ready", name)
 
 
@@ -1357,7 +1363,8 @@ def load(recipe: dict[str, Any], accepted: set[str]) -> tuple[Any, float, list[s
             _loaded[identifier] = pipe
             _base_of[identifier] = base_key(recipe)
 
-        log(f"{identifier} is ready on {_device} ({elapsed / 1000:.1f}s)")
+        sharpened = f", sharpened at {pipe.strength:g}" if getattr(pipe, "strength", 0) else ""
+        log(f"{identifier} is ready on {_device} ({elapsed / 1000:.1f}s{sharpened})")
         return pipe, elapsed, evicted
 
     # Phase 188, D5: `cpuOffload` is the second declared exception to resident weights (41 D4 / 48 D2).

@@ -119,7 +119,7 @@ RUN --mount=type=bind,source=deploy/docker/install-ubuntu-packages.sh,target=/tm
  && rm -rf /tmp/requirements-diffusion.txt
 
 COPY python/inferhub_worker/ /opt/inferhub/inferhub_worker/
-COPY python/tools/diffusion_worker.py python/tools/lipsync.py python/tools/lipsync_bisenet.py /opt/inferhub/tools/
+COPY python/tools/diffusion_worker.py python/tools/lipsync.py python/tools/lipsync_bisenet.py python/tools/lipsync_gfpgan.py /opt/inferhub/tools/
 COPY python/recipes/  /opt/inferhub/recipes/
 COPY python/manifests/diffusion.json /opt/inferhub/tools/manifests/
 
@@ -141,8 +141,8 @@ RUN /opt/inferhub/venv/bin/python -c \
  && /opt/inferhub/venv/bin/python -c \
       "import py_compile; py_compile.compile('/opt/inferhub/tools/diffusion_worker.py', doraise=True); print('worker compiles')" \
  && /opt/inferhub/venv/bin/python -c \
-      "import sys; sys.path.insert(0, '/opt/inferhub/tools'); import onnxruntime, cv2, lipsync, lipsync_bisenet; \
-       lipsync_bisenet.BiSeNet(19); print('lip sync ok')" \
+      "import sys; sys.path.insert(0, '/opt/inferhub/tools'); import onnxruntime, cv2, lipsync, lipsync_bisenet, lipsync_gfpgan; \
+       lipsync_bisenet.BiSeNet(19); lipsync_gfpgan.GFPGANv1Clean(); print('lip sync ok')" \
  && /opt/inferhub/venv/bin/python -c \
       "import json, glob, sys; \
        [json.load(open(p)) for p in glob.glob('/opt/inferhub/recipes/*.json')] or sys.exit('no recipes'); \

@@ -163,6 +163,7 @@ public sealed class ToolOptions
         // Phase 191, D4. Stated either way, like the licence grant: the worker is the lock on the process that would
         // put words in somebody's mouth, and a consent that never reaches it is enforced nowhere that counts.
         ["INFERHUB_IMAGE_LIPSYNC"] = Image.LipSync.Enabled ? "1" : "0",
+        ["INFERHUB_IMAGE_LIPSYNC_SHARPEN"] = Image.LipSync.Sharpen.ToString(CultureInfo.InvariantCulture),
         ["INFERHUB_IMAGE_RECIPES"] = Image.WorkerRecipePath(),
 
         // Phase 48. The licence grant reaches the worker the same way, and for the same reason: it
@@ -444,6 +445,14 @@ public sealed class ImageToolOptions
 public sealed class LipSyncToolOptions
 {
     public bool Enabled { get; set; }
+
+    /// <summary>
+    /// v3.152.1. How much of GFPGAN's restored face to mix over the mouth MuseTalk drew, 0..1. <b>0, the default, is
+    /// off</b>: the restorer is neither fetched nor loaded and the answer is byte-for-byte what v3.152 made. MuseTalk
+    /// draws the face at 256x256 and the mouth comes out soft; 0.7 sharpens it and keeps some of its own texture.
+    /// Costs a 350 MB download once, about 0.6 GB more on the card and about 40% more time per frame.
+    /// </summary>
+    public double Sharpen { get; set; }
 }
 
 public sealed class SpeechToolOptions

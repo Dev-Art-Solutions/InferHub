@@ -1030,5 +1030,18 @@ the inner-lip opening against the voice's loudness: r = 0.48 at zero shift (0.05
 0.011 against loud 0.037.
 
 > **What was not established:** a real person's face, a real voice, a side view, several faces, and a clip a person
-> would call good rather than plausible. The beard and the lower face come back slightly softer (a 256-pixel crop). The
-> CPU path and Linux ran only as the published image's check.
+> would call good rather than plausible. The beard and the lower face come back slightly softer (a 256-pixel crop; D7 is
+> the owner's remedy). The CPU path and Linux ran only as the published image's check.
+
+**D7 (v3.152.1) — The soft mouth is sharpened only when the owner asks, and off is v3.152 byte for byte.**
+`Tools:Image:LipSync:Sharpen` (0..1, default 0) reaches the worker as `INFERHUB_IMAGE_LIPSYNC_SHARPEN`; above 0 the
+recipe's `sharpen` component (GFPGAN v1.4, a Hugging Face mirror of TencentARC's release file, pinned by revision and
+sha256) joins `components_of`, so it is fetched, verified and proved like every other part, and the readiness marker
+gains `-sharpen` so turning it on fetches again rather than failing the first request offline. Each 256x256 crop goes
+through GFPGAN at 512 in fp32 with the checkpoint's **stored noise** (fresh noise per frame shimmers) and is mixed back by
+the strength; the paste then scales down rather than up. The architecture is **vendored** in `lipsync_gfpgan.py`
+(Apache-2.0), checked identical to spandrel's to 0.0 on the same input. **Rejected: `spandrel` as a dependency** — a new
+package for 250 lines of torch the checkpoint fully determines, BiSeNet's precedent. **Rejected: sharpening by default**
+— GFPGAN paints a face it imagines; an owner who wants the model's own output must get it. Measured: 0.7 on the 169-frame
+clip, +335 MiB peak, 22.5 s against 16.2, r = 0.49; the mouth's frame-to-frame change rose from 4.4 to 5.8 grey levels,
+which is more detail moving and may be some shimmer — no shimmer was visible.

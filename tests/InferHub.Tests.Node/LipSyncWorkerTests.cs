@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using InferHub.Node.Configuration;
 
 namespace InferHub.Tests;
 
@@ -16,6 +17,7 @@ public class LipSyncWorkerTests
 
         os.environ["INFERHUB_IMAGE_RECIPES"] = sys.argv[2]
         os.environ.pop("INFERHUB_IMAGE_LIPSYNC", None)
+        os.environ.pop("INFERHUB_IMAGE_LIPSYNC_SHARPEN", None)
         spec = importlib.util.spec_from_file_location("diffusion_worker", sys.argv[1])
         dw = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(dw)
@@ -220,6 +222,73 @@ public class LipSyncWorkerTests
         payload, _ = dw.lip_sync(Request({"consent": True}))
         assert payload["videos"][0]["frames"] == 50
         """);
+
+    [PythonNumpyFact]
+    public void SharpeningIsOffUntilTheOwnerSetsItAndOnlyThenIsTheRestorerFetchedPinnedAndProvedAgain() => Run("""
+        # v3.152.1. Off by default: the restorer is not a component, so it is neither downloaded nor loaded.
+        assert ls.sharpen_strength() == 0 and not ls.sharpens(muse)
+        assert "sharpen" not in ls.components_of(muse), list(ls.components_of(muse))
+        plain = dw.ready_marker(muse)
+
+        # Anything that is not a number in (0, 1] is off, never a guess: a typo must not fetch 350 MB.
+        for value in ("abc", "-1", "7", "0", "1.5", ""):
+            os.environ["INFERHUB_IMAGE_LIPSYNC_SHARPEN"] = value
+            assert ls.sharpen_strength() == 0, value
+            assert "sharpen" not in ls.components_of(muse), value
+
+        os.environ["INFERHUB_IMAGE_LIPSYNC_SHARPEN"] = "0.7"
+        assert ls.sharpen_strength() == 0.7 and ls.sharpens(muse)
+        part = ls.components_of(muse)["sharpen"]
+        assert part["repo"] and len(part["revision"]) == 40, part
+
+        # A mirror, so every file it fetches is pinned by digest and checked before it is used.
+        assert all(part["sha256"].get(f) for f in part["files"]), part
+        assert "huggingface-cli download " + part["repo"] in dw.prefetch_command(muse)
+
+        # A recipe proved without the restorer is not ready once sharpening is on: the fetch runs again.
+        assert dw.ready_marker(muse) != plain and dw.ready_marker(muse).endswith("-sharpen")
+
+        # A recipe that names no restorer ignores the key rather than failing.
+        bare = {k: v for k, v in muse.items() if k != "sharpen"}
+        assert not ls.sharpens(bare) and "sharpen" not in ls.components_of(bare)
+
+        # The mix: 0 keeps MuseTalk's crop, 1 is the restorer's, between is between; uint8 out, in range.
+        original = np.full((2, 4, 4, 3), 100, dtype=np.uint8)
+        restored = np.full((2, 4, 4, 3), 200.0, dtype=np.float32)
+        assert all((f == 100).all() for f in ls.blend_restored(original, restored, 0.0))
+        assert all((f == 200).all() for f in ls.blend_restored(original, restored, 1.0))
+        mixed = ls.blend_restored(original, restored, 0.7)
+        assert len(mixed) == 2 and mixed[0].dtype == np.uint8 and (mixed[0] == 170).all(), mixed[0][0, 0]
+        assert (ls.blend_restored(original, restored + 400, 1.0)[0] == 255).all()
+        """);
+
+    [Theory]
+    [InlineData(0.0, true)]
+    [InlineData(0.7, true)]
+    [InlineData(1.0, true)]
+    [InlineData(7.0, false)]
+    [InlineData(-0.1, false)]
+    [InlineData(double.NaN, false)]
+    public void TheSharpenKeyIsOffByDefaultStatedToTheWorkerAndHeldBetweenZeroAndOne(double sharpen, bool valid)
+    {
+        Assert.Equal("0", new ToolOptions().WorkerEnvironment()["INFERHUB_IMAGE_LIPSYNC_SHARPEN"]);
+
+        var options = new ToolOptions { Image = { LipSync = { Sharpen = sharpen } } };
+        var result = new ToolOptionsValidator().Validate(null, options);
+
+        Assert.Equal(valid, result.Succeeded);
+
+        if (valid)
+        {
+            // Invariant culture: a node whose locale writes 0,7 must not hand the worker a number it reads as off.
+            Assert.Equal(sharpen.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                options.WorkerEnvironment()["INFERHUB_IMAGE_LIPSYNC_SHARPEN"]);
+        }
+        else
+        {
+            Assert.Contains("Tools:Image:LipSync:Sharpen", string.Join("\n", result.Failures!));
+        }
+    }
 
     private static void Run(string body)
     {

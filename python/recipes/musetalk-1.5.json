@@ -32,6 +32,12 @@
       "sha256": {"79999_iter.pth": "468e13ca13a9b43cc0881a9f99083a430e9c0a38abd935431d1c28ee94b26567"}
     }
   },
+  "sharpen": {
+    "repo": "gmk123/GFPGAN",
+    "revision": "e881fbc251fdf2a4f133ad8277dd5dadbd1c541a",
+    "files": ["GFPGANv1.4.pth"],
+    "sha256": {"GFPGANv1.4.pth": "e2cd4703ab14f4d01fd1383a8a8b266f9a5833dacee8e6a79d3bf21a1b6be5ad"}
+  },
   "vramMiB": 6000,
   "batchSize": 8,
   "maxVoiceSeconds": 120,
@@ -42,7 +48,7 @@
     "id": "musetalk",
     "permissive": false,
     "url": "https://huggingface.co/TMElyralab/MuseTalk/blob/main/NOTICE",
-    "note": "Code and weights are MIT. The weights were trained on HDTF and a private set, and the authors leave HDTF's commercial terms to its owners. Helpers: sd-vae-ft-mse (MIT), whisper-tiny (MIT), DWPose (Apache-2.0), face-parsing BiSeNet (MIT)."
+    "note": "Code and weights are MIT. The weights were trained on HDTF and a private set, and the authors leave HDTF's commercial terms to its owners. Helpers: sd-vae-ft-mse (MIT), whisper-tiny (MIT), DWPose (Apache-2.0), face-parsing BiSeNet (MIT); with Tools:Image:LipSync:Sharpen, GFPGAN v1.4 (Apache-2.0, a mirror of TencentARC's release file, pinned by sha256)."
   },
-  "notes": "MuseTalk 1.5 ported onto this worker's pinned stack (phase 191). One UNet pass per frame on a 256x256 face crop; the answer is as long as the voice, the clip looped forwards and backwards when the voice is longer. Off unless Tools:Image:LipSync:Enabled is true, and its licence must be accepted by id ('musetalk')."
+  "notes": "MuseTalk 1.5 ported onto this worker's pinned stack (phase 191). One UNet pass per frame on a 256x256 face crop; the answer is as long as the voice, the clip looped forwards and backwards when the voice is longer. Off unless Tools:Image:LipSync:Enabled is true, and its licence must be accepted by id ('musetalk'). Tools:Image:LipSync:Sharpen (0..1, 0 = off) runs GFPGAN over the generated face before the paste (v3.152.1); only then is 'sharpen' fetched."
 }
