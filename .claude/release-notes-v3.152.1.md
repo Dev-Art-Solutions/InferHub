@@ -38,6 +38,24 @@ On the RTX 3090 Ti, with the phase-191 test clip (480×832, 16 fps, 169 frames, 
 The mouth, teeth and beard are visibly sharp, and the colour stays natural. A first experiment fed GFPGAN values in
 [0, 1] rather than [−1, 1] and darkened the lips. The shipped code uses [−1, 1], GFPGAN's own range.
 
+## Checked on the published image
+
+I pulled `inferhub-coordinator:3.152.1` and `inferhub-node:3.152.1-diffusion`. The image's revision label is `963f7b1`.
+I ran them in Docker on the same card with `Tools:Image:LipSync:Sharpen=0.7`, the weights mounted and a recipe
+directory holding only `musetalk-1.5`:
+
+- **The fetch ran again, as designed.** The `-sharpen` readiness marker was missing, so the node fetched the recipe
+  again (GFPGAN was already in the cache), proved it and then offered `musetalk-1.5`. The two markers now sit side by
+  side.
+- **The request through the hub:**
+  - The load took 29.9 s and the log says `sharpened at 0.7`.
+  - 169 of 169 frames had a face, in 23.3 s.
+  - The file has the voice (AAC) and the AI mark (`comment`, `ai_generated=true`).
+- **It matches the run from source.** The answer differs from the source run by 0.83/255 per pixel on average. In the
+  mouth region it differs from the unsharpened answer by 3.7/255, so the pass ran.
+- **Sync is unchanged:** lip opening vs voice loudness, r = 0.492.
+- **Docker was cleaned afterwards:** containers, network and both pulled images.
+
 ## Tests
 
 - `LipSyncWorkerTests` (Node, 2 new):
