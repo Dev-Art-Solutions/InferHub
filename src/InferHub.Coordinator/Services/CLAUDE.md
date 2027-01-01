@@ -886,3 +886,14 @@ model; **no speed figure** — one card here, two nodes over it prove the segmen
 Tests: `VideoSegmentTests` (Mesh: two nodes each take a segment, a node taken away mid-segment costs one re-send and the bill still
 says two segments, a cancel stops the running segments and meters nothing, a fitting clip and segments off, the ceiling and a bad
 mask refused by the plan), `VideoSegmentContractTests` (Shared: a plan with a gap or out of order is refused, the payloads).
+
+### Phase 191 (lip sync on the segments: a second kind of clip the hub can cut)
+
+`SegmentedClip` and the three payloads take an `ISegmentableClip` (seed, the parts the join's sound comes from, an optional
+edit operation) instead of a `VideoEditRequest`; `ImageJobRegistry.Segmentable` answers for a restyle or inpaint without
+`seconds` (190 D1) and for every `LipSyncRequest`. The plan, the placing, the re-send and the meter are 190's unchanged. What
+differs is the node's: a lip sync's plan has no overlap and its join lays the **voice**, not the source's sound, so
+`SoundParts` names `audio` there and `video` for an edit, and the join payload carries the request's `consent` because the
+worker refuses a join without it. The decisions are `python/CLAUDE.md`, phase 191. **Rejected: a second orchestrator for lip
+sync** — the segments were built before 191 so that it would not need one. Tests: `LipSyncTests` (Mesh, four segments on
+two nodes, each frame billed once), `LipSyncContractTests` (Shared).

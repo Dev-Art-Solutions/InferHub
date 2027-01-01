@@ -284,14 +284,15 @@ public class RecipeCatalogueTests : IDisposable
 
         Assert.Equal(
             [
-                "cogvideox-2b", "flux-schnell", "kandinsky6-lite", "lcm-dreamshaper", "qwen-360", "qwen-image", "sd15",
+                "cogvideox-2b", "flux-schnell", "kandinsky6-lite", "lcm-dreamshaper", "musetalk-1.5", "qwen-360", "qwen-image", "sd15",
                 "sd35-medium", "sdxl", "sdxl-turbo", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan-vace-1.3b", "wan2.2-ti2v-5b"
             ],
             shipped.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray());
 
-        // The two that need a licence decision, and only those two.
+        // The three that need a licence decision, and only those three. Phase 191's lip sync is MIT and still asks, because
+        // its training data's commercial terms are the operator's to read (191 D4).
         var nonPermissive = shipped.Values.Where(r => !r.Permissive).Select(r => r.Id).OrderBy(id => id).ToArray();
-        Assert.Equal(["sd35-medium", "sdxl-turbo"], nonPermissive);
+        Assert.Equal(["musetalk-1.5", "sd35-medium", "sdxl-turbo"], nonPermissive);
 
         // The three that only exist because they are quantized.
         Assert.Equal("nf4", shipped["flux-schnell"].Quantization);
@@ -311,7 +312,7 @@ public class RecipeCatalogueTests : IDisposable
         Assert.True(shipped["wan-vace-1.3b"].Permissive);
         Assert.Equal("none", shipped["wan-vace-1.3b"].Quantization);
         Assert.Equal(
-            ["cogvideox-2b", "kandinsky6-lite", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan-vace-1.3b", "wan2.2-ti2v-5b"],
+            ["cogvideox-2b", "kandinsky6-lite", "musetalk-1.5", "wan-t2v-1.3b", "wan-t2v-14b-720p", "wan-vace-1.3b", "wan2.2-ti2v-5b"],
             shipped.Values.Where(r => r.IsVideo).Select(r => r.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray());
 
         // PHASE 58, D6 — the first recipe this project ships that does NOT fit a 24 GB card, named

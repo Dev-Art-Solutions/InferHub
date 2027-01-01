@@ -140,6 +140,9 @@ RUN /opt/inferhub/venv/bin/python -c \
  && /opt/inferhub/venv/bin/python -c \
       "import py_compile; py_compile.compile('/opt/inferhub/tools/diffusion_worker.py', doraise=True); print('worker compiles')" \
  && /opt/inferhub/venv/bin/python -c \
+      "import sys; sys.path.insert(0, '/opt/inferhub/tools'); import onnxruntime, cv2, lipsync, lipsync_bisenet; \
+       lipsync_bisenet.BiSeNet(19); print('lip sync ok')" \
+ && /opt/inferhub/venv/bin/python -c \
       "import json, glob, sys; \
        [json.load(open(p)) for p in glob.glob('/opt/inferhub/recipes/*.json')] or sys.exit('no recipes'); \
        print('recipes parse')" \

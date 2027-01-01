@@ -125,10 +125,15 @@ public static class ImageRecipeMedia
 
     public const string Video = "video";
 
-    public static string Normalize(string? media) =>
-        string.Equals(media?.Trim(), Video, StringComparison.OrdinalIgnoreCase) ? Video : Image;
+    /// <summary>Phase 191: a lip-sync recipe. A video on the job surface, reported as itself on a recipe's row.</summary>
+    public const string LipSync = "lipsync";
 
-    public static bool IsVideo(string? media) => Normalize(media) == Video;
+    public static string Normalize(string? media) =>
+        string.Equals(media?.Trim(), Video, StringComparison.OrdinalIgnoreCase) ? Video
+        : string.Equals(media?.Trim(), LipSync, StringComparison.OrdinalIgnoreCase) ? LipSync
+        : Image;
+
+    public static bool IsVideo(string? media) => Normalize(media) is Video or LipSync;
 }
 
 /// <summary>

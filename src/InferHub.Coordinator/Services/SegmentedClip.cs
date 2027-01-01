@@ -12,7 +12,7 @@ namespace InferHub.Coordinator.Services;
 /// Every member is called from the pump (one walk at a time) or from a piece's dispatch finishing, several at once, so
 /// every read and write is under <see cref="gate"/>.
 /// </remarks>
-internal sealed class SegmentedClip(VideoEditRequest request, long seed, int maxSegments, int maxAttempts)
+internal sealed class SegmentedClip(ISegmentableClip request, long seed, int maxSegments, int maxAttempts)
 {
     public enum PieceKind
     {
@@ -57,7 +57,7 @@ internal sealed class SegmentedClip(VideoEditRequest request, long seed, int max
     private Piece[] segments = [];
     private double units;
 
-    public VideoEditRequest Request { get; } = request;
+    public ISegmentableClip Request { get; } = request;
 
     public long Seed { get; } = seed;
 
@@ -250,7 +250,7 @@ internal sealed class SegmentedClip(VideoEditRequest request, long seed, int max
                 PieceKind.Plan => (VideoSegmentPlan.PlanPayload(Request, maxSegments), Request.Attachments),
                 PieceKind.Whole => (Request.ToToolPayload(), Request.Attachments),
                 PieceKind.Segment => (Plan!.SegmentPayload(Request, Plan.Segments[piece.Index], Seed), Request.Attachments),
-                _ => (Plan!.JoinPayload(Request), VideoSegmentPlan.JoinParts([.. delivered.Select(part => part!)], Request.Video))
+                _ => (Plan!.JoinPayload(Request), VideoSegmentPlan.JoinParts([.. delivered.Select(part => part!)], Request.SoundParts))
             };
 
             return new ToolJob(dispatchId, Request.Capability, Request.Model, payload, attachments);

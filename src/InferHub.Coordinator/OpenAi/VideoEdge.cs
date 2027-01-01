@@ -154,6 +154,63 @@ internal static class VideoEdge
             : (request, null);
     }
 
+    /// <summary>
+    /// Reads <c>POST /v1/videos/lipsync</c> (phase 191, D1): multipart only, the clip in <c>video</c>, the voice in
+    /// <c>audio</c>, each under the attachment cap and both under <c>Images:MaxRequestBytes</c>.
+    /// </summary>
+    public static async Task<(LipSyncRequest? Request, IResult? Refusal)> ReadLipSyncAsync(
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
+    {
+        if (!httpContext.Request.HasFormContentType)
+        {
+            return (null, ImageEndpointSupport.Error(
+                400, LipSyncRequest.JsonRefusal, OpenAiErrorTypes.InvalidRequest, param: LipSyncRequest.VideoPart));
+        }
+
+        IFormCollection form;
+
+        try
+        {
+            form = await httpContext.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (BadHttpRequestException ex)
+        {
+            return (null, ImageEndpointSupport.Error(400, ex.Message, OpenAiErrorTypes.InvalidRequest));
+        }
+
+        var cap = ImageEndpointSupport.AttachmentCap(httpContext);
+        var (video, videoRefusal) = await ImageEndpointSupport.PartAsync(form, LipSyncRequest.VideoPart, cap, cancellationToken);
+
+        if (videoRefusal is not null)
+        {
+            return (null, videoRefusal);
+        }
+
+        var (audio, audioRefusal) = await ImageEndpointSupport.PartAsync(form, LipSyncRequest.AudioPart, cap, cancellationToken);
+
+        if (audioRefusal is not null)
+        {
+            return (null, audioRefusal);
+        }
+
+        var total = (video?.Bytes.LongLength ?? 0) + (audio?.Bytes.LongLength ?? 0);
+        var limit = ImageEndpointSupport.Limits(httpContext).MaxRequestBytes;
+
+        if (total > limit)
+        {
+            return (null, ImageEndpointSupport.Error(
+                413, ImageEditRequest.TooLargeRequest(total, limit), OpenAiErrorTypes.InvalidRequest, param: LipSyncRequest.VideoPart));
+        }
+
+        var request = LipSyncRequest.TryParseForm(
+            name => form[name].FirstOrDefault(), video, audio, out var invalid, out var invalidParam);
+
+        return request is null
+            ? (null, ImageEndpointSupport.Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam))
+            : (request, null);
+    }
+
     public static VideoLimits Limits(HttpContext httpContext)
     {
         var images = httpContext.RequestServices.GetRequiredService<IOptions<ImageEdgeOptions>>().Value;

@@ -50,7 +50,7 @@ public sealed record VideoEditRequest(
     long? Seed,
     string MaskConvention,
     ToolAttachment Video,
-    ToolAttachment? Mask) : IImageRequest
+    ToolAttachment? Mask) : ISegmentableClip
 {
     public string Capability => CapabilityKinds.VideoEdit;
 
@@ -63,6 +63,11 @@ public sealed record VideoEditRequest(
     public const string MaskPart = ImageEditRequest.MaskPart;
 
     public IReadOnlyList<ToolAttachment> Attachments => Mask is null ? [Video] : [Video, Mask];
+
+    /// <summary>The join lays the source's own sound under the joined picture (190 D4).</summary>
+    public IReadOnlyList<ToolAttachment> SoundParts => [Video with { Name = VideoPart }];
+
+    public string? EditOperation => Operation;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {

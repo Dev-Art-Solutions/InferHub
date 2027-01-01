@@ -37,6 +37,9 @@ internal static class LocalVideoEndpoints
             => EditAsync(httpContext, jobs, executor, extension: false, cancellationToken));
         app.MapPost("/v1/videos/extensions", (HttpContext httpContext, LocalImageJobRunner jobs, ToolExecutor executor, CancellationToken cancellationToken)
             => EditAsync(httpContext, jobs, executor, extension: true, cancellationToken));
+
+        // Phase 191, D1: the hub's lip-sync route, with the same sentences.
+        app.MapPost(LipSyncRequest.Route, LipSyncAsync);
         app.MapGet("/v1/videos/{id}", Get);
         app.MapGet("/v1/videos/{id}/content", Content);
         app.MapDelete("/v1/videos/{id}", Delete);
@@ -84,6 +87,73 @@ internal static class LocalVideoEndpoints
         var (request, refusal) = await ReadEditAsync(httpContext, extension, cancellationToken);
 
         return refusal ?? Submit(httpContext, jobs, executor, request!);
+    }
+
+    private static async Task<IResult> LipSyncAsync(
+        HttpContext httpContext,
+        LocalImageJobRunner jobs,
+        ToolExecutor executor,
+        CancellationToken cancellationToken)
+    {
+        if (LocalApiEndpoints.CapabilityDisabled(httpContext, CapabilityKinds.LipSync, out var disabled))
+        {
+            return Error(503, disabled, OpenAiErrorTypes.ApiError, code: "capability_disabled");
+        }
+
+        var (request, refusal) = await ReadLipSyncAsync(httpContext, cancellationToken);
+
+        return refusal ?? Submit(httpContext, jobs, executor, request!);
+    }
+
+    /// <summary>The hub's <c>VideoEdge.ReadLipSyncAsync</c>, hand-copied for 37 D6's reason; the sentences are shared.</summary>
+    private static async Task<(LipSyncRequest? Request, IResult? Refusal)> ReadLipSyncAsync(
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
+    {
+        if (!httpContext.Request.HasFormContentType)
+        {
+            return (null, Error(400, LipSyncRequest.JsonRefusal, OpenAiErrorTypes.InvalidRequest, param: LipSyncRequest.VideoPart));
+        }
+
+        IFormCollection form;
+
+        try
+        {
+            form = await httpContext.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (BadHttpRequestException ex)
+        {
+            return (null, Error(400, ex.Message, OpenAiErrorTypes.InvalidRequest));
+        }
+
+        var cap = LocalImageForm.AttachmentCap(httpContext);
+        var (video, videoRefusal) = await LocalImageForm.PartAsync(form, LipSyncRequest.VideoPart, cap, cancellationToken);
+
+        if (videoRefusal is not null)
+        {
+            return (null, videoRefusal);
+        }
+
+        var (audio, audioRefusal) = await LocalImageForm.PartAsync(form, LipSyncRequest.AudioPart, cap, cancellationToken);
+
+        if (audioRefusal is not null)
+        {
+            return (null, audioRefusal);
+        }
+
+        var total = (video?.Bytes.LongLength ?? 0) + (audio?.Bytes.LongLength ?? 0);
+        var limit = LocalImageForm.Limits(httpContext).MaxRequestBytes;
+
+        if (total > limit)
+        {
+            return (null, Error(413, ImageEditRequest.TooLargeRequest(total, limit), OpenAiErrorTypes.InvalidRequest, param: LipSyncRequest.VideoPart));
+        }
+
+        var request = LipSyncRequest.TryParseForm(name => form[name].FirstOrDefault(), video, audio, out var invalid, out var invalidParam);
+
+        return request is null
+            ? (null, Error(400, invalid, OpenAiErrorTypes.InvalidRequest, param: invalidParam))
+            : (request, null);
     }
 
     private static IResult Submit(HttpContext httpContext, LocalImageJobRunner jobs, ToolExecutor executor, IImageRequest request)

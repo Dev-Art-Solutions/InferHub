@@ -159,6 +159,10 @@ public sealed class ToolOptions
         // operator's key would otherwise never reach the process that has to honour it.
         ["INFERHUB_IMAGE_REQUIRE_GPU"] = Image.RequireGpu ? "1" : "0",
         ["INFERHUB_IMAGE_ALLOW_SLOW_CPU"] = Image.AllowSlowCpu ? "1" : "0",
+
+        // Phase 191, D4. Stated either way, like the licence grant: the worker is the lock on the process that would
+        // put words in somebody's mouth, and a consent that never reaches it is enforced nowhere that counts.
+        ["INFERHUB_IMAGE_LIPSYNC"] = Image.LipSync.Enabled ? "1" : "0",
         ["INFERHUB_IMAGE_RECIPES"] = Image.WorkerRecipePath(),
 
         // Phase 48. The licence grant reaches the worker the same way, and for the same reason: it
@@ -279,6 +283,13 @@ public sealed class ImageToolOptions
 
     /// <summary>Declare CPU-hostile recipes on a CPU-only box anyway. Off, and loud when on.</summary>
     public bool AllowSlowCpu { get; set; }
+
+    /// <summary>
+    /// <c>Tools:Image:LipSync</c> (phase 191, D4). Off: no lip-sync recipe is offered, fetched or run, whatever licence
+    /// was accepted. A lip sync moves a real person's mouth, so the feature waits for the owner's yes, and every request
+    /// must still state that the people in the clip agreed.
+    /// </summary>
+    public LipSyncToolOptions LipSync { get; set; } = new();
 
     /// <summary>
     /// Licence ids this operator has read and accepted (phase 48, D5). A recipe whose
@@ -429,6 +440,12 @@ public sealed class ImageToolOptions
 /// <c>Tools:Speech</c> — the voices the piper worker fetches (phase 90). Read by the worker; the
 /// node states them into the child's environment and validates their shape, nothing more.
 /// </summary>
+/// <summary><c>Tools:Image:LipSync</c> (phase 191). A section rather than a flag, so what follows it has somewhere to go.</summary>
+public sealed class LipSyncToolOptions
+{
+    public bool Enabled { get; set; }
+}
+
 public sealed class SpeechToolOptions
 {
     /// <summary>

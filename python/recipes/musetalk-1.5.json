@@ -1,0 +1,48 @@
+{
+  "id": "musetalk-1.5",
+  "media": "lipsync",
+  "repo": "TMElyralab/MuseTalk",
+  "revision": "b32b9e5e6dcb70f4c9206ca35d094a6e9eec5975",
+  "unet": {
+    "config": "musetalkV15/musetalk.json",
+    "weights": "musetalkV15/unet.pth",
+    "sha256": "7ebf6c98c181e20838e4c0054e96e944ac60d5d692cc01db42839fe11b787007"
+  },
+  "components": {
+    "vae": {
+      "repo": "stabilityai/sd-vae-ft-mse",
+      "revision": "31f26fdeee1355a5c34592e401dd41e45d25a493",
+      "files": ["config.json", "diffusion_pytorch_model.safetensors"]
+    },
+    "whisper": {
+      "repo": "openai/whisper-tiny",
+      "revision": "169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
+      "files": ["config.json", "model.safetensors", "preprocessor_config.json"]
+    },
+    "pose": {
+      "repo": "yzd-v/DWPose",
+      "revision": "1a7144101628d69ee7a3768d1ee3a094070dc388",
+      "files": ["dw-ll_ucoco_384.onnx"],
+      "sha256": {"dw-ll_ucoco_384.onnx": "724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843"}
+    },
+    "parser": {
+      "repo": "vivym/face-parsing-bisenet",
+      "revision": "768606b84908769d31ddd78b2e1105319839edfa",
+      "files": ["79999_iter.pth"],
+      "sha256": {"79999_iter.pth": "468e13ca13a9b43cc0881a9f99083a430e9c0a38abd935431d1c28ee94b26567"}
+    }
+  },
+  "vramMiB": 6000,
+  "batchSize": 8,
+  "maxVoiceSeconds": 120,
+  "maxSourceFrames": 1500,
+  "maxSourcePixels": 2073600,
+  "segmentFrames": 250,
+  "license": {
+    "id": "musetalk",
+    "permissive": false,
+    "url": "https://huggingface.co/TMElyralab/MuseTalk/blob/main/NOTICE",
+    "note": "Code and weights are MIT. The weights were trained on HDTF and a private set, and the authors leave HDTF's commercial terms to its owners. Helpers: sd-vae-ft-mse (MIT), whisper-tiny (MIT), DWPose (Apache-2.0), face-parsing BiSeNet (MIT)."
+  },
+  "notes": "MuseTalk 1.5 ported onto this worker's pinned stack (phase 191). One UNet pass per frame on a 256x256 face crop; the answer is as long as the voice, the clip looped forwards and backwards when the voice is longer. Off unless Tools:Image:LipSync:Enabled is true, and its licence must be accepted by id ('musetalk')."
+}

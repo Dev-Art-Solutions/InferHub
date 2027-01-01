@@ -119,6 +119,12 @@ from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+# Phase 191: lip sync is a module beside this file. Loaded through importlib (the tests) this directory is not on the
+# path the way it is for `python diffusion_worker.py`, so it is put there.
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(1, os.path.dirname(os.path.abspath(__file__)))
+
+import lipsync  # noqa: E402
 from inferhub_worker import (  # noqa: E402
     ERROR_INVALID_REQUEST,
     ERROR_MODEL_UNAVAILABLE,
@@ -308,6 +314,10 @@ def load_recipes() -> dict[str, dict[str, Any]]:
             log(f"skipping {identifier}: {reason}")
             continue
 
+        if lipsync.is_lipsync(recipe) and (reason := lipsync.declaration_problem(recipe)):
+            log(f"skipping {identifier}: {reason}")
+            continue
+
         # The shipped catalogue wins a clash: the node never writes an id that is taken, so a clash is a hand edit.
         found.setdefault(identifier, recipe)
 
@@ -465,6 +475,14 @@ def offered(recipes: dict[str, dict[str, Any]], device: str, quiet: bool = False
             )
             continue
 
+        # Phase 191, D4: lip sync is off until the owner turns it on. Its licence is a second, separate grant.
+        if lipsync.is_lipsync(recipe) and not flag("INFERHUB_IMAGE_LIPSYNC"):
+            (_quiet if quiet else log)(
+                f"not offering '{identifier}': lip sync is off on this node. Set Tools:Image:LipSync:Enabled=true to "
+                "offer it; every request must then state that the people in the clip agreed."
+            )
+            continue
+
         if device != "cuda" and not recipe.get("cpuViable") and not flag("INFERHUB_IMAGE_ALLOW_SLOW_CPU"):
             (_quiet if quiet else log)(
                 f"not offering '{identifier}' on a CPU-only node: it is not marked cpuViable. "
@@ -515,7 +533,13 @@ def media_of(recipe: dict[str, Any]) -> str:
     What this recipe produces. **Absent means ``image``** — phase-40 D1's "null is today's behaviour"
     for the third time, which is why the seven recipes that predate phase 57 changed by zero bytes.
     """
-    return MEDIA_VIDEO if str(recipe.get("media") or MEDIA_IMAGE).lower() == MEDIA_VIDEO else MEDIA_IMAGE
+    media = str(recipe.get("media") or MEDIA_IMAGE).lower()
+
+    # Phase 191: a lip-sync recipe is neither; it is declared under its own kind and nowhere else.
+    if media == lipsync.MEDIA_LIPSYNC:
+        return lipsync.MEDIA_LIPSYNC
+
+    return MEDIA_VIDEO if media == MEDIA_VIDEO else MEDIA_IMAGE
 
 
 def is_video(recipe: dict[str, Any]) -> bool:
@@ -904,6 +928,12 @@ def mark_ready(recipe: dict[str, Any]) -> None:
 
 
 def prefetch_command(recipe: dict[str, Any]) -> str:
+    if lipsync.is_lipsync(recipe):
+        return "\n  ".join(
+            f"huggingface-cli download {part['repo']} --revision {part['revision']} {' '.join(part['files'])}"
+            for part in lipsync.components_of(recipe).values()
+        )
+
     variant = recipe.get("variant")
     pattern = f' --include "*.{variant}.safetensors" "*.json" "*.txt" "*/*"' if variant else ""
     command = f"huggingface-cli download {recipe['repo']} --revision {recipe['revision']}{pattern}"
@@ -930,7 +960,14 @@ def fetch(recipe: dict[str, Any]) -> None:
     list handed to snapshot_download can be subtly wrong and would move the failure back into
     somebody's request, which is the whole bug this exists to fix.
     """
-    pipe = _from_pretrained(recipe, local_files_only=False)
+    if lipsync.is_lipsync(recipe):
+        # Every component, the pinned digests, then the same construction a request makes (191 D2).
+        where = lipsync.download(recipe, local_files_only=False)
+        lipsync.verify(recipe, where)
+        pipe = lipsync.MuseTalk(recipe, where, _device)
+    else:
+        pipe = _from_pretrained(recipe, local_files_only=False)
+
     del pipe
 
     free_vram()
@@ -1302,12 +1339,26 @@ def load(recipe: dict[str, Any], accepted: set[str]) -> tuple[Any, float, list[s
         # local_files_only: the marker says these are here, so a request must never reach the
         # network. If the marker is wrong, this fails in milliseconds with a clear message instead
         # of spending the request's whole deadline on a download.
-        pipe = _from_pretrained(recipe, local_files_only=True)
+        if lipsync.is_lipsync(recipe):
+            pipe = lipsync.MuseTalk(recipe, lipsync.download(recipe, local_files_only=True), _device)
+        else:
+            pipe = _from_pretrained(recipe, local_files_only=True)
     except Exception as error:  # noqa: BLE001
         raise ToolError(
             f"'{identifier}' is marked ready but did not load: {error}",
             ERROR_MODEL_UNAVAILABLE,
         ) from error
+
+    if lipsync.is_lipsync(recipe):
+        # Already on the device it will run on; none of a diffusers pipeline's placement applies.
+        elapsed = (time.monotonic() - started) * 1000.0
+
+        with _loaded_lock:
+            _loaded[identifier] = pipe
+            _base_of[identifier] = base_key(recipe)
+
+        log(f"{identifier} is ready on {_device} ({elapsed / 1000:.1f}s)")
+        return pipe, elapsed, evicted
 
     # Phase 188, D5: `cpuOffload` is the second declared exception to resident weights (41 D4 / 48 D2).
     # Kandinsky 6's 16.6 GB text encoder and its 6.4 GB transformer do not fit a 24 GB card together,
@@ -1960,6 +2011,9 @@ def handle(request: Request):
     if op == KIND_VIDEO_EDIT:
         return edit_video(request)
 
+    if op == lipsync.KIND_LIPSYNC:
+        return lip_sync(request)
+
     if op == "pull":
         return pull(request)
 
@@ -1967,7 +2021,7 @@ def handle(request: Request):
         return delete(request)
 
     raise ToolError(
-        f"unknown op '{op}'; this tool does generate, video, video-edit, edit, variation, pull and delete",
+        f"unknown op '{op}'; this tool does generate, video, video-edit, lipsync, edit, variation, pull and delete",
         ERROR_INVALID_REQUEST,
     )
 
@@ -3176,6 +3230,273 @@ def join_clip(request: Request, recipe: dict[str, Any], payload: dict[str, Any])
     }, [output]
 
 
+# ---- lip sync (phase 191) ----------------------------------------------------------------------
+
+# What a lip sync holds in memory at once: the source frames it loops. Bounded in bytes rather than frames, because a
+# 1080p frame is six times a 480p one.
+LIPSYNC_SOURCE_BYTES_DEFAULT = 3 * 1024 ** 3
+
+
+def lipsync_parts(request: Request) -> tuple[str, str]:
+    paths = {file.name: file.path for file in request.files}
+
+    if lipsync.VIDEO_PART not in paths:
+        raise ToolError(f"no '{lipsync.VIDEO_PART}' attachment arrived", ERROR_INVALID_REQUEST)
+
+    if lipsync.AUDIO_PART not in paths:
+        raise ToolError(f"no '{lipsync.AUDIO_PART}' attachment arrived", ERROR_INVALID_REQUEST)
+
+    return paths[lipsync.VIDEO_PART], paths[lipsync.AUDIO_PART]
+
+
+def lipsync_timeline(recipe: dict[str, Any], source_path: str, voice_path: str) -> tuple[dict[str, Any], Any, int, int]:
+    """
+    Probe the clip and read the voice; refuse, before any model loads, what the job could not finish (191 D3). Answers
+    the clip's facts, the voice, the frames on the timeline, and how many source frames may be held.
+    """
+    try:
+        source = lipsync.probe(source_path)
+    except Exception as error:  # noqa: BLE001 - anything ffmpeg cannot open is the caller's file
+        raise ToolError(f"the clip could not be read as a video: {error}", ERROR_INVALID_REQUEST) from error
+
+    try:
+        voice = lipsync.read_voice(voice_path)
+    except ValueError as error:
+        raise ToolError(str(error), ERROR_INVALID_REQUEST) from error
+
+    seconds = len(voice) / lipsync.WHISPER_RATE
+    longest = float(recipe.get("maxVoiceSeconds") or 120)
+
+    if seconds > longest:
+        raise ToolError(
+            f"the voice is {seconds:.1f} s and '{recipe['id']}' takes at most {longest:g} s of it in one request",
+            ERROR_INVALID_REQUEST,
+        )
+
+    pixels = source["width"] * source["height"]
+    largest = int(recipe.get("maxSourcePixels") or 1920 * 1080)
+
+    if pixels > largest:
+        raise ToolError(
+            f"the clip is {source['width']}x{source['height']}; '{recipe['id']}' takes at most {largest} pixels a frame "
+            "(1920x1080). Scale it down first: the face is worked at 256x256 whatever the frame size.",
+            ERROR_INVALID_REQUEST,
+        )
+
+    frames = lipsync.timeline_frames(seconds, source["fps"])
+
+    if frames < 1:
+        raise ToolError("the voice is shorter than one frame of the clip", ERROR_INVALID_REQUEST)
+
+    budget = int(recipe.get("maxSourceBytes") or LIPSYNC_SOURCE_BYTES_DEFAULT)
+    held = max(1, budget // (pixels * 3))
+    return source, voice, frames, held
+
+
+def lip_sync(request: Request):
+    """
+    A clip and a voice in; the clip, as long as the voice, with the mouth following it (191 D1-D3). With segments on, a
+    hub asks for a plan, then for windows of the timeline, then for the join (D6) — all three arrive here.
+    """
+    payload = request.payload or {}
+    recipe, _ = recipe_for(request)
+
+    if not lipsync.is_lipsync(recipe):
+        raise ToolError(f"'{recipe['id']}' is not a lip-sync model", ERROR_INVALID_REQUEST)
+
+    # D4, the worker's lock: the node states the key into the environment, and a solo caller naming the recipe meets it.
+    if not flag("INFERHUB_IMAGE_LIPSYNC"):
+        raise ToolError(
+            "lip sync is off on this node (Tools:Image:LipSync:Enabled is false)", ERROR_MODEL_UNAVAILABLE
+        )
+
+    if payload.get("consent") is not True:
+        raise ToolError(
+            "consent must be true: it states that every person whose face is in the clip agreed", ERROR_INVALID_REQUEST
+        )
+
+    operation = str(payload.get("operation") or "").lower()
+
+    if operation == JOIN:
+        return lipsync_join(request, recipe, payload)
+
+    source_path, voice_path = lipsync_parts(request)
+    source, voice, frames, held = lipsync_timeline(recipe, source_path, voice_path)
+
+    if operation == PLAN:
+        return lipsync_plan(request, recipe, payload, source, frames)
+
+    start = int(payload.get("start_frame") or 0)
+    count = int(payload.get("segment_frames") or (frames - start))
+
+    if start < 0 or count < 1 or start + count > frames:
+        raise ToolError(
+            f"the window {start}+{count} is outside the {frames} frames the voice makes", ERROR_INVALID_REQUEST
+        )
+
+    # Every segment of one clip reads the same source frames, so each loops the clip at the same length (D6).
+    wanted = min(frames, held + 1)
+    model, load_ms, evicted = load(recipe, accepted_licenses())
+    started = time.monotonic()
+    picture = lipsync.read_frames(source_path, wanted)
+
+    if len(picture) > held:
+        raise ToolError(
+            f"the voice needs more than {held} frames of the clip and the clip has more than that: at "
+            f"{source['width']}x{source['height']} this node holds {held} source frames ({held / source['fps']:.1f} s). "
+            "Send a shorter clip; it is looped forwards and backwards for as long as the voice runs.",
+            ERROR_INVALID_REQUEST,
+        )
+
+    if not picture:
+        raise ToolError("the clip has no frames ffmpeg can read", ERROR_INVALID_REQUEST)
+
+    prompts = model.voice_windows(voice, source["fps"])
+    rendered, faced = lipsync.render(
+        model,
+        picture,
+        prompts,
+        start,
+        count,
+        lambda done, total: request.progress(done, total_steps=total),
+        request.raise_if_cancelled,
+    )
+
+    if faced == 0:
+        raise ToolError(
+            "no face was found in the clip: lip sync needs a face turned towards the camera", ERROR_INVALID_REQUEST
+        )
+
+    output = request.output("video-0.mp4", "video/mp4")
+    picture_path = output.path + ".picture.mp4"
+    segment = payload.get("segment_frames") is not None
+
+    try:
+        lipsync.encode(rendered, source["fps"], picture_path)
+
+        if segment:
+            # D6: a segment is picture only, marked all the same; the voice is laid once, over the joined clip.
+            lipsync.mark_only(picture_path, output.path, recipe["id"])
+        else:
+            lipsync.mux(picture_path, voice_path, output.path, recipe["id"], count / source["fps"])
+    finally:
+        try:
+            os.remove(picture_path)
+        except OSError:
+            pass
+
+    generate_ms = (time.monotonic() - started) * 1000.0
+    seconds = round(count / source["fps"], 4)
+
+    # Counts and geometry. Never the clip, the voice or what was said (rule 7).
+    log(
+        f"{request.model}: lipsync, {count} frames ({faced} with a face) at {source['width']}x{source['height']}, "
+        f"{source['fps']:g} fps ({seconds:g}s) from {len(picture)} source frames on {_device} "
+        f"(load {load_ms / 1000:.1f}s, generate {generate_ms / 1000:.1f}s)"
+    )
+
+    return {
+        "model": request.model,
+        "steps": 1,
+        "device": _device,
+        "warnings": [] if faced == count else [f"{count - faced} of {count} frames had no face and are the clip's own"],
+        "videos": [
+            {
+                "width": source["width"],
+                "height": source["height"],
+                "frames": count,
+                "fps": source["fps"],
+                "seconds": seconds,
+                "steps": 1,
+                "operation": lipsync.KIND_LIPSYNC,
+                # One UNet pass per frame with a face: that is what the card did (57 D4's unit).
+                "denoisedFrames": max(1, faced),
+                "aiGenerated": True,
+            }
+        ],
+        "timing": {"loadMs": round(load_ms), "generateMs": round(generate_ms)},
+        "resident": resident(),
+        "evicted": evicted,
+        "quantization": "none",
+    }, [output]
+
+
+def lipsync_plan(request: Request, recipe: dict[str, Any], payload: dict[str, Any], source: dict[str, Any], frames: int):
+    """
+    D6: every output frame depends on its own source frame and its own slice of the voice, so the cut needs no overlap
+    and the join no blend. Segments of ``segmentFrames``; a voice that fits one is ``whole``.
+    """
+    size = max(1, int(recipe.get("segmentFrames") or 250))
+    limit = int(payload.get("max_segments") or 24)
+    starts = list(range(0, frames, size))
+
+    if len(starts) > limit:
+        raise ToolError(
+            f"the voice makes {frames} frames, {len(starts)} segments of {size}; this hub allows {limit} "
+            "(Images:Video:Segments:MaxSegments)",
+            ERROR_INVALID_REQUEST,
+        )
+
+    whole = len(starts) == 1
+    plan = {
+        "fps": source["fps"],
+        "width": source["width"],
+        "height": source["height"],
+        "frames": frames,
+        "overlap": 0,
+        "whole": whole,
+        "segments": [] if whole else [
+            {"start_frame": s, "frames": min(size, frames - s), "seconds": round(min(size, frames - s) / source["fps"], 4)}
+            for s in starts
+        ],
+    }
+
+    log(f"{request.model}: lipsync plan, {frames} frames at {source['fps']:g} fps -> " + ("whole" if whole else f"{len(starts)} segments"))
+    return {"model": request.model, "warnings": [], "plan": plan}, []
+
+
+def lipsync_join(request: Request, recipe: dict[str, Any], payload: dict[str, Any]):
+    """The segments end to end, with no re-encode, and the voice laid once under them (D6)."""
+    started = time.monotonic()
+    parts = {file.name: file.path for file in request.files}
+    spans = payload.get("segments") or []
+
+    if lipsync.AUDIO_PART not in parts:
+        raise ToolError(f"the join needs the '{lipsync.AUDIO_PART}' part for the voice", ERROR_INVALID_REQUEST)
+
+    missing = [i for i in range(len(spans)) if f"segment-{i}" not in parts]
+
+    if not spans or missing:
+        raise ToolError(f"the join is missing segment(s) {missing or 'all'}", ERROR_INVALID_REQUEST)
+
+    fps = float(payload.get("fps") or 25)
+    total = int(payload.get("frames") or sum(int(span.get("frames") or 0) for span in spans))
+    output = request.output("video-0.mp4", "video/mp4")
+    picture_path = output.path + ".picture.mp4"
+
+    try:
+        lipsync.concat([parts[f"segment-{i}"] for i in range(len(spans))], picture_path)
+        lipsync.mux(picture_path, parts[lipsync.AUDIO_PART], output.path, recipe["id"], total / fps)
+    finally:
+        try:
+            os.remove(picture_path)
+        except OSError:
+            pass
+
+    seconds = round(total / fps, 4)
+    join_ms = (time.monotonic() - started) * 1000.0
+    width, height = int(payload.get("width") or 0), int(payload.get("height") or 0)
+    log(f"{request.model}: lipsync join, {len(spans)} segments into {total} frames ({seconds:g}s) in {join_ms / 1000:.1f}s")
+
+    return {
+        "model": request.model,
+        "warnings": [],
+        "videos": [{"width": width, "height": height, "frames": total, "fps": fps, "seconds": seconds,
+                    "segments": len(spans), "aiGenerated": True}],
+        "timing": {"joinMs": round(join_ms)},
+    }, [output]
+
+
 # ---- editing (phase 50) ------------------------------------------------------------------------
 
 
@@ -3544,11 +3865,15 @@ def capability_frames(recipes: dict[str, dict[str, Any]], ready: list[str]) -> l
     # also generates — a model never run from text must never be routed a text clip.
     cutting = [i for i in videos if set(VIDEO_EDIT_OPERATIONS) & set(operations_of(recipes[i]))] if encodes else []
 
+    # Phase 191: a fifth frame, always sent, for the same reason the others are.
+    syncing = [i for i in ready if media_of(recipes[i]) == lipsync.MEDIA_LIPSYNC] if encodes else []
+
     return [
         {"kind": "image", "models": generating},
         {"kind": "image-edit", "models": editable},
         {"kind": "video", "models": filming},
         {"kind": KIND_VIDEO_EDIT, "models": cutting},
+        {"kind": lipsync.KIND_LIPSYNC, "models": syncing},
     ]
 
 
@@ -3559,7 +3884,8 @@ def describe_offering(recipes: dict[str, dict[str, Any]], ready: list[str]) -> s
         f"offering recipes: {', '.join(frames[0]['models']) or 'none'}"
         f" (editing: {', '.join(frames[1]['models']) or 'none'};"
         f" video: {', '.join(frames[2]['models']) or 'none'};"
-        f" video editing: {', '.join(frames[3]['models']) or 'none'})"
+        f" video editing: {', '.join(frames[3]['models']) or 'none'};"
+        f" lip sync: {', '.join(frames[4]['models']) or 'none'})"
     )
 
 

@@ -97,6 +97,15 @@ public static class CapabilityKinds
     public const string VideoEdit = "video-edit";
 
     /// <summary>
+    /// Lip sync (phase 191): a clip and a voice in, the same clip with the mouth following the voice out.
+    /// </summary>
+    /// <remarks>
+    /// A third video kind for 50 D1's reason: a model that moves a mouth must never be routed a clip to restyle or a
+    /// prompt to film. <see cref="IsVideo"/> answers for it, because its answer is a clip on the same job surface.
+    /// </remarks>
+    public const string LipSync = "lipsync";
+
+    /// <summary>
     /// Reranking a retrieved candidate set (phase 80). Declared by a tool runtime, exactly as the
     /// audio and image kinds are: a cross-encoder is a model, but not one with an Ollama shape, so
     /// it is a tool worker rather than a backend model. <see cref="Vector.IReranker"/> is the seam
@@ -134,7 +143,7 @@ public static class CapabilityKinds
     /// remarks on <see cref="NodeCapability"/>.
     /// </summary>
     public static bool IsWellKnown(string? kind) =>
-        kind is Chat or Embed or Transcribe or Speak or Image or ImageEdit or Video or VideoEdit or Rerank or Score or Decide or LlamaCpp;
+        kind is Chat or Embed or Transcribe or Speak or Image or ImageEdit or Video or VideoEdit or LipSync or Rerank or Score or Decide or LlamaCpp;
 
     /// <summary>
     /// Either image kind — the question everything that reasons about a <em>recipe</em> asks.
@@ -164,11 +173,12 @@ public static class CapabilityKinds
         IsImageKind(kind) || IsVideo(kind);
 
     /// <summary>
-    /// Either video kind, as a predicate the job routes scope on (phase 57; <see cref="VideoEdit"/> since 189).
+    /// Any video kind, as a predicate the job routes scope on (phase 57; <see cref="VideoEdit"/> since 189, <see cref="LipSync"/> since 191).
     /// </summary>
     public static bool IsVideo(string? kind) =>
         string.Equals(kind, Video, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(kind, VideoEdit, StringComparison.OrdinalIgnoreCase);
+        || string.Equals(kind, VideoEdit, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(kind, LipSync, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The capability an Ollama-shaped job kind needs. <c>generate</c> and <c>chat</c> are both

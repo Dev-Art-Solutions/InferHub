@@ -59,6 +59,9 @@ internal static class ImageFixture
     /// <summary>The fixture's clip-to-clip recipe (phase 189), declared beside <see cref="VideoModel"/>.</summary>
     public const string VideoEditModel = "wan-edit-test";
 
+    /// <summary>The fixture's lip-sync recipe (phase 191), declared beside <see cref="VideoModel"/>.</summary>
+    public const string LipSyncModel = "musetalk-test";
+
     /// <summary>A geometry the fixture's video recipe offers — and a multiple of 16, unlike <see cref="Size"/>.</summary>
     public const string VideoSize = "832x480";
 
@@ -97,6 +100,9 @@ internal static class ImageFixture
 
             // Phase 189. A second video kind, because a clip goes in.
             capabilities.Add(new { kind = "video-edit", models = new[] { VideoEditModel } });
+
+            // Phase 191. A clip and a voice go in.
+            capabilities.Add(new { kind = "lipsync", models = new[] { LipSyncModel } });
         }
 
         directory.WriteManifest("diffusion.json", new

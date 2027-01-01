@@ -739,7 +739,8 @@ decisions are in `python/CLAUDE.md`, phase 188. **Phase 189:** `POST /v1/videos/
 multipart through one parser, `VideoEditRequests.cs`. A `video-edit` job is an `IImageRequest` like the rest, and the
 clip travels as the `video` part. OpenAI's `{"video": {"id": …}}` is a 400 that says to send the file, because no
 finished clip is kept to edit by id (47 D6, 56 D3). An extension is metered on the worker's `denoisedFrames`. The
-decisions are in `python/CLAUDE.md`, phase 189.
+decisions are in `python/CLAUDE.md`, phase 189. **Phase 191:** `POST /v1/videos/lipsync` is `LipSyncRequest.cs` — a clip and a voice, `consent`
+required, no prompt; the decisions are in `python/CLAUDE.md`, phase 191.
 
 **D4 — Two units on one job, and the quota is the one the card actually spends.**
 `UsageUnitKinds.VideoSeconds` joins `MegapixelSteps` rather than replacing it — phase 42's audio

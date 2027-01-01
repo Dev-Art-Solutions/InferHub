@@ -510,7 +510,14 @@ public class BundledNodeTests
             Assert.False(string.IsNullOrWhiteSpace(licence.GetProperty("id").GetString()));
 
             // A list, not a range: SDXL was trained on fixed aspect buckets, and a size outside them
-            // does not fail — it produces duplicated limbs, which reads as a bad model.
+            // does not fail — it produces duplicated limbs, which reads as a bad model. A lip sync
+            // (phase 191) has no sizes: its answer is the caller's clip, at the clip's own size.
+            if (root.TryGetProperty("media", out var media) && media.GetString() == "lipsync")
+            {
+                Assert.False(root.TryGetProperty("sizes", out _), $"{name} is a lip sync and offers sizes it cannot keep");
+                continue;
+            }
+
             Assert.NotEmpty(root.GetProperty("sizes").EnumerateArray());
         }
     }
@@ -533,7 +540,8 @@ public class BundledNodeTests
         var required = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
             ["image"] = [CapabilityKinds.Image, CapabilityKinds.ImageEdit],
-            ["video"] = [CapabilityKinds.Video]
+            ["video"] = [CapabilityKinds.Video],
+            ["lipsync"] = [CapabilityKinds.LipSync]
         };
 
         var media = Directory

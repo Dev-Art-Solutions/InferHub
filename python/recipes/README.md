@@ -28,6 +28,7 @@ is for.
 | `kandinsky6-lite` | 3B DiT + **Qwen2.5-VL 7B encoder** + a sound decoder | **10** | ~21 GB measured, encoder off the card | MIT | generate, **animate** (**video with sound**) | yes — 864×480, 24 fps, one 5 s offer, guidance 1.0 only, ~27 GB to download |
 | `wan2.2-ti2v-5b` | 5B DiT + UMT5 encoder | 50 | ~21 GB measured, encoder off the card | Apache-2.0 | generate, **animate** (**video**) | yes — **1280×704**, 24 fps, one 5 s offer, ~34 GB to download |
 | `wan-vace-1.3b` | 1.3B DiT + 15 VACE blocks + UMT5 encoder | 30 | ~15.5 GB measured, encoder off the card | Apache-2.0 | **restyle, inpaint, extend** (**video to video**) | yes — 832×480, 16 fps, 2–5 s edits, +4 s extensions, ~19 GB to download |
+| `musetalk-1.5` | 0.9B UNet (one pass) + SD VAE + Whisper-tiny + DWPose + BiSeNet | **1** | ~2 GB measured at fp16, 3 GB peak | MIT code and weights (**`musetalk`**, not permissive here: its training data's terms are yours to read) | **lip sync** (a clip and a voice in) | **no — off by default**: `Tools:Image:LipSync:Enabled` and the licence, then `consent=true` per request; ~3.5 GB to download |
 | `lcm-dreamshaper` | 0.9B UNet (an LCM of Dreamshaper 7 / SD 1.5) | **4** | ~3.5 GB, fp16 | CreativeML OpenRAIL-M (inherited; the repo says MIT) | generate, **edit (no mask), variation** | yes — **CPU-viable**, no negative prompt, ~4.3 GB to download |
 
 **`wan-t2v-14b-720p` is the first recipe this project ships that does not fit a 24 GB card**, and
@@ -470,6 +471,26 @@ segments of that offer, each sent to any node with the recipe, and joined on one
 frames two neighbouring segments share; the join crossfades them. Default 8 (half a second at 16 fps). The last segment
 is moved back to end on the clip's last frame, so it may overlap more. Each overlap frame is rendered twice, so a larger
 overlap smooths more seams and costs more card time.
+
+### `media: "lipsync"`, `unet`, `components`, the limits, `segmentFrames` (phase 191)
+
+A lip-sync recipe is not a diffusers pipeline, so it has no `pipeline`. It names its pieces instead: `repo` +
+`revision` + `unet` (`config`, `weights`, `sha256`) for MuseTalk's UNet, and `components` (`vae`, `whisper`, `pose`,
+`parser`), each with its own repo, pinned revision, the files to fetch and, for a single file, its sha256. Every file is
+checked against its sha256 before the recipe is declared. A recipe missing any of them is withdrawn, naming the field.
+
+- The worker declares it under its own kind, `lipsync`, and only when `Tools:Image:LipSync:Enabled` is true **and** the
+  licence is accepted. A solo caller naming it on a node with the flag off is refused, naming the key.
+- **The answer is as long as the voice.** A shorter clip is looped forwards and backwards (never a jump cut); a longer
+  one is cut at the voice's end. `maxVoiceSeconds` (120), `maxSourcePixels` (1920×1080) and `maxSourceBytes` (3 GiB of
+  decoded source frames held at once) are refused before the model loads, each by name.
+- The face is found on every source frame (DWPose's 68 points), worked at 256×256, and pasted back through a jaw-shaped
+  mask (BiSeNet). A frame with no face comes back as the clip's own and is not billed; the answer warns how many.
+- `segmentFrames` (250): with `Images:Video:Segments` on the hub, a long voice is cut into pieces of this many frames
+  that meet end to end. Every output frame depends on its own source frame and its own slice of the voice, so there is
+  no overlap and no blend. Segments come back picture only; the join lays the voice once, under the joined clip.
+- Billed as one step per frame with a face: `denoisedFrames`. The mp4 carries `comment`, `description` and
+  `ai_generated=true` saying it was made by AI.
 
 ### An LCM edits without a mask, and runs every step it is given (phase 92)
 

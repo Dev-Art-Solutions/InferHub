@@ -140,14 +140,12 @@ public sealed class ImageJobRegistry
     /// Phase 190 D1: a restyle or an inpaint of the whole clip, with segments on. An explicit <c>seconds</c> edits the start of
     /// a clip and an extension is a chain, so neither is cut. One seed for every segment: the caller's, or one drawn here.
     /// </summary>
+    /// <remarks>Phase 191 D6: a lip sync is always planned with segments on — every frame is its own, so it cuts with no overlap.</remarks>
     private SegmentedClip? Segmentable(IImageRequest request) =>
         segments.Enabled
-        && request is VideoEditRequest
-        {
-            Operation: VideoEditOperations.Restyle or VideoEditOperations.Inpaint,
-            AskedSeconds: null
-        } edit
-            ? new SegmentedClip(edit, edit.Seed ?? Random.Shared.NextInt64(0, int.MaxValue), segments.MaxSegments, segments.MaxAttempts)
+        && request is ISegmentableClip clip
+        && clip is VideoEditRequest { Operation: VideoEditOperations.Restyle or VideoEditOperations.Inpaint, AskedSeconds: null } or LipSyncRequest
+            ? new SegmentedClip(clip, clip.Seed ?? Random.Shared.NextInt64(0, int.MaxValue), segments.MaxSegments, segments.MaxAttempts)
             : null;
 
     public ImageJobRecord? Find(Guid id, string clientId) => store.Find(id, clientId);

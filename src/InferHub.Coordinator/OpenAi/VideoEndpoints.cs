@@ -49,6 +49,9 @@ public static class VideoEndpoints
             => EditAsync(httpContext, jobs, registry, extension: false, cancellationToken));
         app.MapPost("/v1/videos/extensions", (HttpContext httpContext, ImageJobRegistry jobs, INodeRegistry registry, CancellationToken cancellationToken)
             => EditAsync(httpContext, jobs, registry, extension: true, cancellationToken));
+
+        // Phase 191 (D1): a clip and a voice in. No vendor defines lip sync, so the route is this server's, in 189's shape.
+        app.MapPost(LipSyncRequest.Route, LipSyncAsync);
         app.MapGet("/v1/videos/{id}", Get);
         app.MapGet("/v1/videos/{id}/content", Content);
         app.MapDelete("/v1/videos/{id}", Delete);
@@ -99,6 +102,17 @@ public static class VideoEndpoints
         CancellationToken cancellationToken)
     {
         var (request, refusal) = await VideoEdge.ReadEditAsync(httpContext, extension, cancellationToken);
+
+        return refusal ?? Submit(httpContext, jobs, registry, request!);
+    }
+
+    private static async Task<IResult> LipSyncAsync(
+        HttpContext httpContext,
+        ImageJobRegistry jobs,
+        INodeRegistry registry,
+        CancellationToken cancellationToken)
+    {
+        var (request, refusal) = await VideoEdge.ReadLipSyncAsync(httpContext, cancellationToken);
 
         return refusal ?? Submit(httpContext, jobs, registry, request!);
     }

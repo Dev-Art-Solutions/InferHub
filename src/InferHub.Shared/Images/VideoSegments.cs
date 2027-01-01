@@ -6,6 +6,22 @@ using InferHub.Shared.Contracts;
 namespace InferHub.Shared.Images;
 
 /// <summary>
+/// A clip request a hub may cut into segments (phase 190; lip sync since 191, D6): what a plan, a segment and the join are
+/// sent is the request's own payload with the window written in, and the join is handed the parts whose sound it lays.
+/// </summary>
+public interface ISegmentableClip : IImageRequest
+{
+    /// <summary>The caller's seed, or null for one the hub draws and every segment shares.</summary>
+    long? Seed { get; }
+
+    /// <summary>What the join lays under the joined picture: the source clip for an edit, the voice for a lip sync.</summary>
+    IReadOnlyList<ToolAttachment> SoundParts { get; }
+
+    /// <summary>The edit operation the plan is made for, or null when the kind has only one.</summary>
+    string? EditOperation => null;
+}
+
+/// <summary>
 /// One piece of a long clip (phase 190, D2): <see cref="Frames"/> frames of the plan's timeline from <see cref="StartFrame"/>,
 /// asked for as <see cref="Seconds"/>, the recipe's label for that many frames.
 /// </summary>
@@ -132,19 +148,23 @@ public sealed record VideoSegmentPlan(
     /// The plan request (D2): the caller's payload with the operation the worker plans under and the hub's ceiling. The
     /// prompt and the rest travel too, so the worker refuses a bad request here, before a segment is sent anywhere.
     /// </summary>
-    public static string PlanPayload(VideoEditRequest request, int maxSegments) => Rewrite(
+    public static string PlanPayload(ISegmentableClip request, int maxSegments) => Rewrite(
         request,
         payload =>
         {
             payload["operation"] = PlanOperation;
-            payload["edit_operation"] = request.Operation;
+            if (request.EditOperation is { } operation)
+            {
+                payload["edit_operation"] = operation;
+            }
+
             payload["max_segments"] = maxSegments;
         });
 
     /// <summary>
     /// One segment (D3): the caller's payload, the plan's size, the segment's window and the one seed every segment shares.
     /// </summary>
-    public string SegmentPayload(VideoEditRequest request, VideoSegment segment, long seed) => Rewrite(
+    public string SegmentPayload(ISegmentableClip request, VideoSegment segment, long seed) => Rewrite(
         request,
         payload =>
         {
@@ -156,26 +176,39 @@ public sealed record VideoSegmentPlan(
             payload["segment_frames"] = segment.Frames;
         });
 
-    /// <summary>The join (D4): the timeline the segments are laid on. No prompt: nothing is generated.</summary>
-    public string JoinPayload(VideoEditRequest request) => JsonSerializer.Serialize(
-        new
+    /// <summary>
+    /// The join (D4): the timeline the segments are laid on. No prompt: nothing is generated. A lip sync's consent travels
+    /// (191 D4), because the join is what lays the voice under the face, and the worker refuses it without one.
+    /// </summary>
+    public string JoinPayload(ISegmentableClip request)
+    {
+        var payload = JsonSerializer.SerializeToNode(
+            new
+            {
+                op = request.Capability,
+                operation = JoinOperation,
+                model = request.Model,
+                width = Width,
+                height = Height,
+                fps = Fps,
+                frames = Frames,
+                segments = Segments.Select(segment => new { start_frame = segment.StartFrame, frames = segment.Frames }).ToArray()
+            },
+            Json)!.AsObject();
+
+        if (JsonNode.Parse(request.ToToolPayload())?["consent"] is { } consent)
         {
-            op = CapabilityKinds.VideoEdit,
-            operation = JoinOperation,
-            model = request.Model,
-            width = Width,
-            height = Height,
-            fps = Fps,
-            frames = Frames,
-            segments = Segments.Select(segment => new { start_frame = segment.StartFrame, frames = segment.Frames }).ToArray()
-        },
-        Json);
+            payload["consent"] = consent.DeepClone();
+        }
 
-    /// <summary>What the join is sent: each segment's clip under its index, then the source for its sound.</summary>
-    public static IReadOnlyList<ToolAttachment> JoinParts(IReadOnlyList<ToolAttachment> segments, ToolAttachment source) =>
-        [.. segments.Select((clip, index) => clip with { Name = SegmentPart(index) }), source with { Name = VideoEditRequest.VideoPart }];
+        return payload.ToJsonString();
+    }
 
-    private static string Rewrite(VideoEditRequest request, Action<JsonObject> change)
+    /// <summary>What the join is sent: each segment's clip under its index, then the parts its sound comes from.</summary>
+    public static IReadOnlyList<ToolAttachment> JoinParts(IReadOnlyList<ToolAttachment> segments, IReadOnlyList<ToolAttachment> sound) =>
+        [.. segments.Select((clip, index) => clip with { Name = SegmentPart(index) }), .. sound];
+
+    private static string Rewrite(ISegmentableClip request, Action<JsonObject> change)
     {
         var payload = JsonNode.Parse(request.ToToolPayload())!.AsObject();
         change(payload);

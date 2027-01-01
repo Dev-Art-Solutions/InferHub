@@ -262,6 +262,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 188 | [A clip from a picture, and a clip with sound](#a-clip-from-a-picture-and-a-clip-with-sound-v3149) — OpenAI's `input_reference` on `POST /v1/videos`, `kandinsky6-lite` (with sound) and `wan2.2-ti2v-5b` (720p), encoders kept off the card (done) | `v3.149.0` |
 | 189 | [A clip in, a clip out](#a-clip-in-a-clip-out-restyle-inpaint-extend-v3150) — `POST /v1/videos/edits` and `/v1/videos/extensions` with the clip as a file: restyled, edited under a mask, or four seconds longer, on `wan-vace-1.3b` (done) | `v3.150.0` |
 | 190 | [One long clip, many machines](#one-long-clip-many-machines-v3151) — `Images:Video:Segments`: a restyle or inpaint longer than the model's longest clip is cut into overlapping segments, each a job for any machine with the model, and joined on one of them; a machine lost mid-way costs its segment, not the clip (done) | `v3.151.0` |
+| 191 | [A clip and a voice in, the mouth following the voice](#lip-sync-a-clip-and-a-voice-in-v3152) — `POST /v1/videos/lipsync` on `musetalk-1.5`: the clip as long as the voice, off until the owner turns it on, `consent=true` on every request, marked as made by AI in the file; a long voice cut into segments (done) | `v3.152.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -4332,6 +4333,52 @@ to end. What remains is shape: the model draws the boat slightly differently in 
 the overlap that shows as a brief double outline. A longer `segmentOverlap` (in the recipe) makes
 that dissolve slower; it does not make the two drawings agree.
 
+### Lip sync: a clip and a voice in (v3.152)
+
+A clip of somebody talking and a voice in; the same clip out, as long as the voice, with the mouth
+following the words and the voice under it:
+
+```bash
+curl -s http://localhost:5080/v1/videos/lipsync -H "Authorization: Bearer $KEY" \
+  -F model=musetalk-1.5 -F consent=true -F video=@interview.mp4 -F audio=@new-words.wav
+```
+
+The answer is a `video` object like any other: poll `GET /v1/videos/{id}`, fetch
+`/v1/videos/{id}/content` once.
+
+**It is off until you turn it on, twice.** It puts words in a real person's mouth, so a node offers
+it only with both of these:
+
+```json
+"Tools": { "Image": { "LipSync": { "Enabled": true }, "AcceptedLicenses": [ "musetalk" ] } }
+```
+
+MuseTalk's code and weights are MIT; its training data's commercial terms are yours to read, which is
+why the licence is a separate grant. **Every request must send `consent=true`**, stating that the
+people in the clip agreed. The server cannot check that, so it refuses a request that does not say
+it. **Every answer is marked as made by AI** in the mp4's metadata (`comment`, `description`,
+`ai_generated=true`). That is a label a re-encode drops, not a watermark. Whether it is enough for the
+EU AI Act's rule on deepfakes, or for your country's, is a question for a lawyer, not for this README.
+
+- **As long as the voice.** A shorter clip is looped forwards and backwards, never with a jump; a
+  longer one is cut where the voice ends. At most 120 s of voice and 1920×1080 a frame.
+- **The face only.** The mouth and jaw are redrawn at 256×256 and pasted back; the rest of the
+  frame is the clip's own. A frame with no face is left as it was, not billed, and the answer warns
+  how many there were. A clip with no face at all is refused.
+- **Billed** as one step per frame with a face, at the clip's size, and the clip's seconds.
+- **No prompt.** A prompt is a 400: the voice is the only thing that changes the clip.
+- **With segments on** (above), a long voice is cut into pieces of 250 frames that meet end to end:
+  each frame depends only on its own picture and its own slice of the voice, so nothing is blended
+  and the voice is laid once over the joined clip.
+
+**Run on one 3090 Ti**, through a hub and a node built from this release: a 480×832 portrait and a
+10.6 s synthetic voice. The model loads in about 11 s (1.9 GB); the 169 frames took 15–16 s, with a
+3.0 GB peak, 22 s from submit to done. The same clip in three segments came out within about 1/255 a
+pixel of the whole one, with nothing visible at the cuts. The mouth opens on the words and closes in
+the pauses (measured: the lip opening follows the voice's loudness at r = 0.48, against 0.05 for the
+clip without lip sync). The beard and chin come back slightly softer than the rest of the frame.
+**Not tried yet**: a real person's face and voice, a face turned to the side, and several faces.
+
 ### Usage, and the two units
 
 A video meters **both**: `megapixel_steps` — `width × height × frames × steps / 1e6`, because a
@@ -4374,6 +4421,8 @@ watched in v3.28, the two v3.149 recipes before they shipped, and `wan-vace-1.3b
 moving mask and no 14B VACE yet**: one picture masks every frame, and the bigger model has not been run here.
 **Segments (v3.151) have no speed figure yet**: there is one card here, and two nodes over one card
 prove the segments travel, not that the clip is faster.
+**Lip sync (v3.152) makes no voice**: it takes yours. A voice made here and then lip-synced is a
+pipeline, and it is the next track item but one.
 
 ## Configure the fleet, not the boxes (v3.11+)
 

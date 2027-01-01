@@ -16,6 +16,10 @@
     {
       "kind": "video-edit",
       "models": []
+    },
+    {
+      "kind": "lipsync",
+      "models": []
     }
   ],
   "command": ["/opt/inferhub/venv/bin/python", "-u", "/opt/inferhub/tools/diffusion_worker.py"],

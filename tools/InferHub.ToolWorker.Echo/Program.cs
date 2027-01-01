@@ -285,6 +285,12 @@ async Task HandleRequestAsync(JsonElement frame, CancellationToken cancellationT
         return;
     }
 
+    if (behaviour is null && capability is "lipsync")
+    {
+        await HandleLipSyncAsync(id, payload, frame, cancellationToken);
+        return;
+    }
+
     if (behaviour is null && capability is "video-edit")
     {
         await HandleVideoEditAsync(id, payload, frame, cancellationToken);
@@ -1548,6 +1554,185 @@ async Task HandleSegmentStepAsync(
             model = frame.TryGetProperty("model", out var model) ? model.GetString() : null,
             warnings = Array.Empty<string>(),
             videos = new object[] { new { width = 832, height = 480, frames = total, fps = 16.0, seconds = Math.Round(total / 16.0, 4), segments = index } }
+        },
+        files = new object[] { new { name = "video-0.mp4", mediaType = "video/mp4", path } }
+    });
+}
+
+// Phase 191. A lip sync the real worker's way, on fixture bytes: the clip's header gives the rate, the voice's RIFF header
+// its length, and the answer is as long as the voice. With segments on: a plan of 50-frame windows and no overlap, windows
+// inside the timeline, and a join that checks every segment and the voice arrived.
+async Task HandleLipSyncAsync(string? id, JsonElement payload, JsonElement frame, CancellationToken cancellationToken)
+{
+    const int SegmentFrames = 50;
+
+    string? Attached(string role) =>
+        frame.TryGetProperty("files", out var attached) && attached.ValueKind is JsonValueKind.Array
+            ? attached.EnumerateArray()
+                .Where(file => file.TryGetProperty("name", out var n) && n.GetString() == role)
+                .Select(file => file.GetProperty("path").GetString())
+                .FirstOrDefault()
+            : null;
+
+    void Refuse(string message) => Send(new { type = "error", id, code = "invalid_request", message });
+
+    if (!payload.TryGetProperty("consent", out var consent) || consent.ValueKind is not JsonValueKind.True)
+    {
+        Refuse("consent must be true");
+        return;
+    }
+
+    var operation = payload.TryGetProperty("operation", out var op) ? op.GetString() : null;
+    var scratch = frame.GetProperty("scratch").GetString()!;
+    var model = frame.TryGetProperty("model", out var m) ? m.GetString() : null;
+    var voicePath = Attached("audio");
+
+    if (voicePath is null)
+    {
+        Refuse("no 'audio' attachment arrived");
+        return;
+    }
+
+    if (operation == "join")
+    {
+        var windows = payload.GetProperty("segments");
+        var index = 0;
+
+        foreach (var window in windows.EnumerateArray())
+        {
+            var partPath = Attached($"segment-{index}");
+            var part = partPath is null ? null : Mp4.ReadHeader(await File.ReadAllBytesAsync(partPath, cancellationToken));
+
+            if (part is null || part.Value.Frames != window.GetProperty("frames").GetInt32())
+            {
+                Refuse($"the join is missing segment-{index}");
+                return;
+            }
+
+            index++;
+        }
+
+        var joined = Number(payload, "frames") ?? 0;
+        var joinedFps = Decimal(payload, "fps") ?? 16;
+        var joinedPath = Path.Combine(scratch, "video-0.mp4");
+        await File.WriteAllBytesAsync(joinedPath, Mp4.Create(832, 480, joined, (int)joinedFps), cancellationToken);
+        Send(new
+        {
+            type = "result",
+            id,
+            payload = new
+            {
+                model,
+                warnings = Array.Empty<string>(),
+                videos = new object[] { new { width = 832, height = 480, frames = joined, fps = joinedFps, seconds = Math.Round(joined / joinedFps, 4), segments = index, aiGenerated = true } }
+            },
+            files = new object[] { new { name = "video-0.mp4", mediaType = "video/mp4", path = joinedPath } }
+        });
+        return;
+    }
+
+    var clipPath = Attached("video");
+    var clip = clipPath is null ? null : Mp4.ReadHeader(await File.ReadAllBytesAsync(clipPath, cancellationToken));
+
+    if (clip is null)
+    {
+        Refuse(clipPath is null ? "no 'video' attachment arrived" : "the clip could not be read as a video");
+        return;
+    }
+
+    var voice = await File.ReadAllBytesAsync(voicePath, cancellationToken);
+
+    if (voice.Length < 44 || voice[0] != (byte)'R' || voice[1] != (byte)'I' || voice[2] != (byte)'F' || voice[3] != (byte)'F')
+    {
+        Refuse("the voice has no sound ffmpeg can read");
+        return;
+    }
+
+    var seconds = BitConverter.ToInt32(voice, 40) / (double)BitConverter.ToInt32(voice, 28);
+    var fps = clip.Value.Timescale;
+    var total = (int)Math.Floor(seconds * fps);
+
+    if (operation == "plan")
+    {
+        var starts = Enumerable.Range(0, (total + SegmentFrames - 1) / SegmentFrames).Select(i => i * SegmentFrames).ToArray();
+        var whole = starts.Length <= 1;
+        Send(new
+        {
+            type = "result",
+            id,
+            payload = new
+            {
+                model,
+                plan = new
+                {
+                    fps = (double)fps,
+                    width = clip.Value.Width,
+                    height = clip.Value.Height,
+                    frames = total,
+                    overlap = 0,
+                    whole,
+                    segments = whole ? [] : starts.Select(start => new { start_frame = start, frames = Math.Min(SegmentFrames, total - start), seconds = Math.Round(Math.Min(SegmentFrames, total - start) / (double)fps, 4) }).ToArray()
+                }
+            },
+            files = Array.Empty<object>()
+        });
+        return;
+    }
+
+    var start = Number(payload, "start_frame") ?? 0;
+    var count = Number(payload, "segment_frames") ?? total - start;
+
+    if (start < 0 || count < 1 || start + count > total)
+    {
+        Refuse($"the window {start}+{count} is outside the {total} frames the voice makes");
+        return;
+    }
+
+    for (var done = 1; done <= count; done += 8)
+    {
+        if (arguments.VideoStepMs > 0)
+        {
+            try
+            {
+                await Task.Delay(arguments.VideoStepMs, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Send(new { type = "error", id, code = "cancelled", message = "cancelled" });
+                return;
+            }
+        }
+
+        Send(new { type = "progress", id, step = Math.Min(done + 7, count), totalSteps = count });
+    }
+
+    var path = Path.Combine(scratch, "video-0.mp4");
+    await File.WriteAllBytesAsync(path, Mp4.Create(clip.Value.Width, clip.Value.Height, count, fps), cancellationToken);
+
+    Send(new
+    {
+        type = "result",
+        id,
+        payload = new
+        {
+            model,
+            steps = 1,
+            warnings = Array.Empty<string>(),
+            videos = new object[]
+            {
+                new
+                {
+                    width = clip.Value.Width,
+                    height = clip.Value.Height,
+                    frames = count,
+                    fps = (double)fps,
+                    seconds = Math.Round(count / (double)fps, 4),
+                    steps = 1,
+                    operation = "lipsync",
+                    denoisedFrames = count,
+                    aiGenerated = true
+                }
+            }
         },
         files = new object[] { new { name = "video-0.mp4", mediaType = "video/mp4", path } }
     });

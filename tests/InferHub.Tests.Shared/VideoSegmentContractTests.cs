@@ -129,10 +129,11 @@ public class VideoSegmentContractTests
         Assert.Equal(209, payload.GetProperty("frames").GetInt32());
         Assert.Equal(16, payload.GetProperty("fps").GetDouble());
         Assert.False(payload.TryGetProperty("prompt", out _));
+        Assert.False(payload.TryGetProperty("consent", out _));
         Assert.Equal([0, 73, 128], payload.GetProperty("segments").EnumerateArray().Select(s => s.GetProperty("start_frame").GetInt32()));
 
         var segments = Enumerable.Range(0, 3).Select(i => new ToolAttachment("video-0.mp4", "video/mp4", [(byte)i])).ToArray();
-        var parts = VideoSegmentPlan.JoinParts(segments, request.Video);
+        var parts = VideoSegmentPlan.JoinParts(segments, request.SoundParts);
 
         Assert.Equal(["segment-0", "segment-1", "segment-2", "video"], parts.Select(p => p.Name));
         Assert.Equal([0, 1, 2], parts.Take(3).Select(p => (int)p.Bytes[0]));

@@ -985,3 +985,50 @@ either segment alone; for a short clip whose last segment reaches back over two,
 mixed only the outer two; seen in the rig's plan, 0, 25 and 31 over 64 frames, not in a clip). Two segments are held at a time, frames are piped to the encoder as they
 are made, and `keep_sound` lays the source's sound over the result. No model is loaded. **Rejected: starting each segment
 from the last frames of the one before** — that is an extension, a chain, and the segments would no longer run at once.
+
+### Phase 191 (lip sync: a clip and a voice in, the clip as long as the voice with the mouth following it) — also load-bearing
+
+The route, the request and the hub's join are `LipSyncRequest.cs` and 190's segmented clip; the one hub change is in
+`src/InferHub.Coordinator/Services/CLAUDE.md`, phase 191.
+
+**D1 — `lipsync` is a kind of its own** (189 D1's argument): `capability_frames` sends a fifth frame, empty included, and
+only when the node can encode (57 D2). A recipe says `"media": "lipsync"` and has no `pipeline`: it names `unet` and
+`components` (vae, whisper, pose, parser), each pinned, each file checked against its sha256 before the recipe is declared.
+
+**D2 — MuseTalk 1.5 ported onto this worker's pins, not an image of its own.** Upstream pins torch 2.0, diffusers 0.30 and
+mmpose. Rebuilt from its pieces: the UNet from upstream's config (`torch.load(weights_only=True)`), one pass at timestep 0,
+fp16 on a card; `sd-vae-ft-mse` (the masked lower half and the whole reference, `latent_dist.mode()`); Whisper-tiny's
+encoder states, five layers, two frames either side; DWPose as ONNX on `onnxruntime` (whole frame, then again on the face
+box); BiSeNet in upstream's `jaw` mode, vendored in `lipsync_bisenet.py` (MIT) without its ImageNet download.
+`onnxruntime` is `:tools`' pin, because `Dockerfile.all` puts both requirement files in one venv. **Rejected: the roadmap's
+sixth image** — a second torch beside this one, for a model that needed two small packages. `lipsync.py` is imported by
+the worker, so the readiness marker, the licence gate and the VRAM budget are the ones every recipe passes (57 D2).
+
+**D3 — The answer is as long as the voice.** Frame `i` takes source frame `cycle_index(i)` (forwards, then backwards:
+upstream's loop, no jump cut). Before the load: a voice over `maxVoiceSeconds`, a frame over `maxSourcePixels`, a voice
+shorter than one frame; after the read, a clip with more frames than `maxSourceBytes` holds (3 GiB decoded) and, after the
+face pass, a clip with no face at all. A frame with no face is the clip's own, is not billed (`denoisedFrames` counts
+faces), and the answer warns how many. **Rejected: time-stretching the clip to the voice** — a face that moves at the wrong
+speed is the plausible non-failure 58 D1 keeps refusing.
+
+**D4 — Two grants and a stated consent.** `INFERHUB_IMAGE_LIPSYNC` (from `Tools:Image:LipSync:Enabled`) is checked in
+`offered()` and again in `lip_sync()` (48 D5's two locks), and the licence `musetalk` is not permissive: MIT code and
+weights, training data whose commercial terms are the operator's. `consent` must be JSON `true` on every payload — the
+whole, the plan, each window and the join — or it is `invalid_request` before anything is read.
+
+**D5 — Every answer says it was made by AI**, in `comment`, `description` and `ai_generated` of the mp4, segments too. A
+label that a re-encode drops, not a watermark; whether it is enough under the EU AI Act is a lawyer's question.
+
+**D6 — Segments meet end to end.** Frame `i` depends on its own source frame and its own slice of the voice, so `plan`
+answers pieces of `segmentFrames` (250) with `overlap: 0`, a segment is picture only (marked), and `join` is ffmpeg's
+`concat` with no re-encode, then the voice muxed once. Measured on the rig: a 169-frame clip in three segments differed
+from the whole render by ~1/255 a pixel, the level of two encodes, with nothing at the cuts.
+
+**Run here, on a 3090 Ti, and watched:** a 480×832 portrait made by `wan-t2v-1.3b` and a 10.6 s synthetic voice (SAPI).
+Load 11 s (1.9 GB), 169 frames in 15 s, peak 3.0 GB; every frame faced; teeth and a closing mouth on the words. Measured by
+the inner-lip opening against the voice's loudness: r = 0.48 at zero shift (0.05 for the unsynced clip), quiet frames
+0.011 against loud 0.037.
+
+> **What was not established:** a real person's face, a real voice, a side view, several faces, and a clip a person
+> would call good rather than plausible. The beard and the lower face come back slightly softer (a 256-pixel crop). The
+> CPU path and Linux ran only as the published image's check.

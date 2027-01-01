@@ -37,6 +37,9 @@ public sealed record ImageRecipeInfo(
 
     public const string VideoMedia = "video";
 
+    /// <summary>Phase 191: a clip and a voice in. Bound by the video rule on megabytes (58 D3).</summary>
+    public const string LipSyncMedia = "lipsync";
+
     /// <summary>
     /// What this recipe produces, and the <em>fourth</em> field the node reads (phase 58, D3).
     /// </summary>
@@ -47,7 +50,8 @@ public sealed record ImageRecipeInfo(
     /// box's own subject. <b>Absent means image</b>, so the eight recipes that predate video are
     /// unchanged (40 D1's "null is today's behaviour", fourth use).
     /// </remarks>
-    public bool IsVideo => string.Equals(Media, VideoMedia, StringComparison.OrdinalIgnoreCase);
+    public bool IsVideo => string.Equals(Media, VideoMedia, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Media, LipSyncMedia, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether this node may run it. A permissive recipe always may; anything else needs its licence

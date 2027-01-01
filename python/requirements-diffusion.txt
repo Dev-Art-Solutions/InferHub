@@ -112,3 +112,13 @@ imageio-ffmpeg==0.6.0
 # class of bug this image has now shipped three times.
 ftfy==6.3.1
 peft==0.22.0
+
+# LIP SYNC (phase 191). MuseTalk 1.5 runs on the stack above; these two are what it needs beside it.
+# `onnxruntime` runs DWPose (the face's 68 points) on the CPU. It is the SAME pin as
+# requirements-tools.txt, because Dockerfile.all installs both files into one venv and two pins of one
+# package there is a resolver error, not a choice. Run here with this pin: 169 of 169 frames faced.
+# `opencv-python-headless` does the affine warp, the masks and the blur; headless, because the image
+# has no display and the GUI build pulls in X11 libraries for nothing.
+# Both are asserted at build time in both Dockerfiles, beside torch and the encoder.
+onnxruntime==1.28.0
+opencv-python-headless==5.1.0.95
