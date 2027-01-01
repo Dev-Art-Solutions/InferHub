@@ -261,6 +261,7 @@ deployment that changes no config behaves exactly as it did on 3.14.**
 | 187 | [Several services on one card, freed by need](#several-services-on-one-card-freed-by-need-v3148) — `Node:OnDemand:BudgetMiB` and a figure per service: they stay side by side while they fit, and the idle one with the lowest class and the oldest use goes first (done) | `v3.148.0` |
 | 188 | [A clip from a picture, and a clip with sound](#a-clip-from-a-picture-and-a-clip-with-sound-v3149) — OpenAI's `input_reference` on `POST /v1/videos`, `kandinsky6-lite` (with sound) and `wan2.2-ti2v-5b` (720p), encoders kept off the card (done) | `v3.149.0` |
 | 189 | [A clip in, a clip out](#a-clip-in-a-clip-out-restyle-inpaint-extend-v3150) — `POST /v1/videos/edits` and `/v1/videos/extensions` with the clip as a file: restyled, edited under a mask, or four seconds longer, on `wan-vace-1.3b` (done) | `v3.150.0` |
+| 190 | [One long clip, many machines](#one-long-clip-many-machines-v3151) — `Images:Video:Segments`: a restyle or inpaint longer than the model's longest clip is cut into overlapping segments, each a job for any machine with the model, and joined on one of them; a machine lost mid-way costs its segment, not the clip (done) | `v3.151.0` |
 
 **What's next.** The Qdrant track is finished: a connector (v3.1), server-side hybrid fusion (v3.2),
 and production knobs plus a migration tool (v3.3) — all three at zero new dependencies. v3.4 through
@@ -4243,7 +4244,8 @@ JSON body, a stored-video id included, is a `400` that says to send the file.
   the frames. `X-InferHub-Mask-Convention: luminance` takes a white-is-change mask instead.
 - **The clip is read at the model's rate and size.** A 30 fps phone clip is picked by time, not
   slowed down, and centre-cropped to 832×480 or 480×832. An edit renders 2–5 s. A longer source is
-  refused unless `seconds` says how much of its start to edit.
+  refused unless `seconds` says how much of its start to edit, or, since v3.151, a hub with
+  [segments](#one-long-clip-many-machines-v3151) on cuts it.
 - **An extension returns the source plus 4 s**, and is billed for the 81 frames the model actually
   denoised (the last second of the source and the four new ones), not for the clip it returns.
 - **The source's sound is kept** under the new picture; an extension is silent after it ends.
@@ -4276,6 +4278,59 @@ text-to-video request, and `Node:Capabilities:Disabled` can turn either off.
 | extend (+64 frames, 145 back) | 697 s | 16 016 MiB |
 
 About 0.9 GB of each peak is other programs. A 2-second edit (33 frames) takes about 190 s.
+
+### One long clip, many machines (v3.151)
+
+An edit takes at most the model's longest clip, 5 s on `wan-vace-1.3b`. With segments on, the hub takes
+a longer one and spreads it over every machine that has the model:
+
+```json
+"Images": { "Video": { "Segments": { "Enabled": true, "MaxSegments": 24, "MaxAttempts": 2 } } }
+```
+
+```bash
+curl -s http://localhost:5080/v1/videos/edits -H "Authorization: Bearer $KEY" \
+  -F model=wan-vace-1.3b -F video=@walk-30s.mp4 -F prompt="the same street, thick oil paint"
+```
+
+- **A machine plans the cut.** It reads the clip's length (no frame decoded, no model loaded) and
+  answers: 5-second segments overlapping by half a second, the last one moved back to end on the
+  clip's last frame. A clip that fits in one piece runs exactly as before.
+- **Each segment is a job of its own**, for any free machine with the model. Every segment gets the
+  same seed, size and steps. Four free machines take four segments at the same time.
+- **One machine joins them.** Each overlap is crossfaded, and the source's sound is laid over the
+  whole clip, never cut with the picture.
+- **A machine lost mid-way costs its segment, not the clip.** The segment is sent again, up to
+  `MaxAttempts` times in all. A model's refusal is not sent again.
+- **Billed once**: the segments that came back, and the joined clip's seconds. The lost attempt's
+  card time is not on the caller's bill.
+- A picture or a clip of a higher class starts at the next segment boundary, not after the whole
+  clip. A cancel stops the segments that are running and sends none of the rest.
+
+Only a restyle or an inpaint of the whole clip is cut. An explicit `seconds` still edits the start of
+the clip, and an **extension is never cut**: each piece would start from the last frame of the one
+before, a chain, not parallel work. Extend twice instead. A solo node still refuses a clip longer
+than the model's longest: on one card the segments would only run one after another.
+
+**Run on one 3090 Ti, through a hub and a node built from this release** (one machine, so this shows
+the segments travel and survive a loss; it is not a speed figure):
+
+| Clip | Segments | What happened | Wall |
+|---|---|---|---|
+| 9 s, 832×480, with a sound track | 2 × 81 frames | segment 0 in 669 s; the node was **killed** two thirds into segment 1 and started again; segment 1 was sent again and ran 694 s; joined in 1.9 s; billed for two segments | 1 836 s |
+| 4 s (a test recipe cut to 2 s segments) | 3 × 33 frames | 196, 194 and 184 s; joined in 2.5 s | 596 s |
+
+Peaks on the card were 16.1–17.3 GB, with about 2 GB held by other programs. The sound track came
+through on both.
+
+**What the seams look like.** The motion carries across every join: the boat is where it was, moving
+the way it was. The first clip showed the problem the overlap alone does not solve: the two segments,
+one seed and one prompt, came back in **two palettes**, warm amber and then cold blue, and the
+crossfade made that a half-second dissolve between two looks. The join now gives every segment the
+first one's colours, measured over the frames they share. The second clip kept one palette from start
+to end. What remains is shape: the model draws the boat slightly differently in each window, and in
+the overlap that shows as a brief double outline. A longer `segmentOverlap` (in the recipe) makes
+that dissolve slower; it does not make the two drawings agree.
 
 ### Usage, and the two units
 
@@ -4317,6 +4372,8 @@ console's listing is a client-scoped route of our own. **`wan-t2v-14b-720p` and 
 comes from their configs, their model cards and the pinned `diffusers` wheel. `wan-t2v-1.3b` was
 watched in v3.28, the two v3.149 recipes before they shipped, and `wan-vace-1.3b` in v3.150. **No
 moving mask and no 14B VACE yet**: one picture masks every frame, and the bigger model has not been run here.
+**Segments (v3.151) have no speed figure yet**: there is one card here, and two nodes over one card
+prove the segments travel, not that the clip is faster.
 
 ## Configure the fleet, not the boxes (v3.11+)
 

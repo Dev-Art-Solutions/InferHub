@@ -58,6 +58,9 @@ public sealed class ImageJobRegistry
     /// <summary>Phase 186. Null while <c>Priority:Enabled</c> is off: every job is then one class.</summary>
     private readonly PriorityGate? priority;
 
+    /// <summary>Phase 190. <c>Images:Video:Segments</c>; off, no clip is ever planned.</summary>
+    private readonly VideoSegmentOptions segments;
+
     public ImageJobRegistry(
         IOptions<ImageEdgeOptions> options,
         IRouter router,
@@ -68,9 +71,11 @@ public sealed class ImageJobRegistry
         IImageJobArchive archive,
         ILogger<ImageJobRegistry> logger,
         MediaProviders? media = null,
-        PriorityGate? priority = null)
+        PriorityGate? priority = null,
+        IOptions<VideoSegmentOptions>? segments = null)
     {
         this.priority = priority is { Enabled: true } ? priority : null;
+        this.segments = segments?.Value ?? new VideoSegmentOptions();
 
         // Phase 56. The archive is `NoImageJobArchive` unless Images:Jobs:Persistence=file, in which
         // case constructing the store is also what reads the last run's jobs back — see
@@ -111,7 +116,10 @@ public sealed class ImageJobRegistry
             return null;
         }
 
-        pending[id] = new PendingImageJob(client, request, admissionLease, new CancellationTokenSource(), OrganisationScope.Current);
+        pending[id] = new PendingImageJob(client, request, admissionLease, new CancellationTokenSource(), OrganisationScope.Current)
+        {
+            Clip = Segmentable(request)
+        };
 
         // The capability, the model, the count and the client — never the prompt, and never
         // anything about an uploaded picture. A prompt is content in exactly the sense rule 7
@@ -127,6 +135,20 @@ public sealed class ImageJobRegistry
         Pump();
         return record;
     }
+
+    /// <summary>
+    /// Phase 190 D1: a restyle or an inpaint of the whole clip, with segments on. An explicit <c>seconds</c> edits the start of
+    /// a clip and an extension is a chain, so neither is cut. One seed for every segment: the caller's, or one drawn here.
+    /// </summary>
+    private SegmentedClip? Segmentable(IImageRequest request) =>
+        segments.Enabled
+        && request is VideoEditRequest
+        {
+            Operation: VideoEditOperations.Restyle or VideoEditOperations.Inpaint,
+            AskedSeconds: null
+        } edit
+            ? new SegmentedClip(edit, edit.Seed ?? Random.Shared.NextInt64(0, int.MaxValue), segments.MaxSegments, segments.MaxAttempts)
+            : null;
 
     public ImageJobRecord? Find(Guid id, string clientId) => store.Find(id, clientId);
 
@@ -160,6 +182,14 @@ public sealed class ImageJobRegistry
 
         if (pending.TryGetValue(id, out var job))
         {
+            // Phase 190: a clip between its pieces has nothing running to answer the cancel, so it ends here.
+            if (job.Clip is { HasRunning: false } idle)
+            {
+                EndClip(id, job, idle, ImageJobStates.Cancelled, ImageJobReasons.Cancelled, "the job was cancelled");
+                Pump();
+                return true;
+            }
+
             // This reaches the node as `CancelJob` on the connection it already opened, and the
             // node turns it into a cooperative `cancel` frame rather than a kill (D3).
             job.Cancellation.Cancel();
@@ -189,7 +219,8 @@ public sealed class ImageJobRegistry
         }
 
         // 186 D2: a node that joined, came back or was uncordoned raises nothing here, and a job may be waiting for exactly it.
-        if (store.Queued().Count > 0)
+        // 190 D5: so may a running clip's segment, sent again after its node was lost — the clip is not queued, its piece is.
+        if (store.Queued().Count > 0 || pending.Values.Any(job => job.Clip is { Ended: false } clip && clip.Waiting().Count > 0))
         {
             Pump();
         }
@@ -243,15 +274,16 @@ public sealed class ImageJobRegistry
         // otherwise a job further down could take the very node an earlier one had just been told was busy.
         var taken = new HashSet<string>(busyNodes.Keys, StringComparer.Ordinal);
 
-        foreach (var record in store.Queued())
+        foreach (var (record, job, piece) in Line())
         {
-            if (!pending.TryGetValue(record.Id, out var job))
-            {
-                continue;
-            }
-
             // Phase 130: the job is routed in its submitter's organisation, not in whichever flow pumps the queue.
             using var organisation = OrganisationScope.Enter(job.Organisation);
+
+            if (job.Clip is { } clip)
+            {
+                PlacePiece(record, job, clip, piece!, taken);
+                continue;
+            }
 
             // Phase 104 D7: a provider takes the job when its policy says so — and under the
             // default `no-node` only when no node declares the pair at all, so a busy fleet is
@@ -294,6 +326,283 @@ public sealed class ImageJobRegistry
         }
     }
 
+    /// <summary>
+    /// The walk's order (186 D1, 190 D6): the queued jobs as the store lines them up, and the waiting pieces of every running
+    /// clip in their clip's place — by class, then by arrival, a job overtaken for too long before every class. With no clip
+    /// running this is <see cref="ImageJobStore.Queued"/> unchanged.
+    /// </summary>
+    private IEnumerable<(ImageJobRecord Record, PendingImageJob Job, SegmentedClip.Piece? Piece)> Line()
+    {
+        var line = new List<(ImageJobRecord Record, PendingImageJob Job, SegmentedClip.Piece? Piece)>();
+
+        foreach (var record in store.Queued())
+        {
+            if (!pending.TryGetValue(record.Id, out var job))
+            {
+                continue;
+            }
+
+            if (job.Clip is { } clip)
+            {
+                // A queued clip has one waiting piece, its plan.
+                if (clip.Waiting() is [var plan, ..])
+                {
+                    line.Add((record, job, plan));
+                }
+
+                continue;
+            }
+
+            line.Add((record, job, null));
+        }
+
+        var running = pending
+            .Where(entry => entry.Value.Clip is not null && store.Peek(entry.Key) is { State: ImageJobStates.Running })
+            .SelectMany(entry => entry.Value.Clip!.Waiting().Select(piece => (Record: store.Peek(entry.Key)!, Job: entry.Value, Piece: (SegmentedClip.Piece?)piece)))
+            .ToList();
+
+        if (running.Count == 0)
+        {
+            return line;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var overtaken = priority is { } gate ? TimeSpan.FromSeconds(gate.Options.MediaMaxOvertakenSeconds) : (TimeSpan?)null;
+
+        // OrderBy is stable: inside one class and one arrival time, the store's order and the segments' index order hold.
+        return line
+            .Concat(running)
+            .OrderByDescending(entry => overtaken is { } limit && now - entry.Record.CreatedAt >= limit
+                ? int.MaxValue
+                : PriorityClasses.Rank(entry.Record.Priority))
+            .ThenBy(entry => entry.Record.CreatedAt)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Places one piece of a clip (phase 190): on any node that has the model, one media job per node as ever. A clip is
+    /// never sent to a cloud provider: no vendor takes a window of a clip and a start frame.
+    /// </summary>
+    private void PlacePiece(ImageJobRecord record, PendingImageJob job, SegmentedClip clip, SegmentedClip.Piece piece, HashSet<string> taken)
+    {
+        var node = media?.NodesAllowed(job.Request.Capability, record.Model) == false
+            ? null
+            : router.Route(record.Model, capability: job.Request.Capability, excludeNodeIds: taken);
+
+        if (node is null)
+        {
+            if (record.State == ImageJobStates.Queued)
+            {
+                job.Held(priority, record);
+            }
+
+            return;
+        }
+
+        if (record.State == ImageJobStates.Queued && !store.TryTransition(record.Id, ImageJobStates.Running, nodeId: node.NodeId))
+        {
+            return;
+        }
+
+        if (!clip.Start(piece, node.NodeId))
+        {
+            return;
+        }
+
+        taken.Add(node.NodeId);
+        busyNodes[node.NodeId] = record.Id;
+        job.Started();
+        _ = RunPieceAsync(record.Id, node, job, clip, piece);
+    }
+
+    /// <summary>
+    /// One piece on one node (phase 190). A lost node sends it again while it has attempts left (D5); a worker's refusal,
+    /// a cancel or an error ends the clip, and the segments still running are asked to stop.
+    /// </summary>
+    private async Task RunPieceAsync(Guid id, RoutableNode node, PendingImageJob job, SegmentedClip clip, SegmentedClip.Piece piece)
+    {
+        var toolJob = clip.ToolJobFor(piece, Guid.NewGuid());
+
+        var progress = new Progress<ToolChunk>(chunk =>
+        {
+            if (!ImageProgress.TryRead(chunk.Payload, out var step, out var totalSteps))
+            {
+                return;
+            }
+
+            if (piece.Kind == SegmentedClip.PieceKind.Whole)
+            {
+                store.ReportProgress(id, step, totalSteps);
+            }
+            else if (clip.Progress(piece, step, totalSteps) is { } sum)
+            {
+                store.ReportProgress(id, sum.Step, sum.Total);
+            }
+        });
+
+        try
+        {
+            var result = await DispatchToNodeAsync(node, toolJob, progress, job.Cancellation.Token);
+
+            if (clip.Ended)
+            {
+                return;
+            }
+
+            if (IsCancellation(result))
+            {
+                EndClip(id, job, clip, ImageJobStates.Cancelled, ImageJobReasons.Cancelled, result.Error);
+                return;
+            }
+
+            switch (piece.Kind)
+            {
+                case SegmentedClip.PieceKind.Plan:
+                    Planned(id, job, clip, result);
+                    break;
+
+                case SegmentedClip.PieceKind.Whole:
+                    if (clip.End())
+                    {
+                        Complete(id, job, result, $"node {node.NodeId}", units: null);
+                    }
+
+                    break;
+
+                case SegmentedClip.PieceKind.Segment:
+                    Segmented(id, job, clip, piece, node, result);
+                    break;
+
+                default:
+                    if (clip.End())
+                    {
+                        Complete(id, job, result, $"node {node.NodeId}", units: clip.Units);
+                    }
+
+                    break;
+            }
+        }
+        catch (NodeDisconnectedException ex)
+        {
+            clip.Stopped(piece);
+
+            if (clip.Retry(piece))
+            {
+                logger.LogWarning(
+                    "Clip job {JobId} lost node {NodeId} during its {Piece}: {Message}. Sent again (attempt {Attempt} of {MaxAttempts}).",
+                    id,
+                    node.NodeId,
+                    piece.Describe(),
+                    ex.Message,
+                    piece.Attempts + 1,
+                    segments.MaxAttempts);
+            }
+            else
+            {
+                logger.LogWarning("Clip job {JobId} lost node {NodeId} during its {Piece}, its last attempt.", id, node.NodeId, piece.Describe());
+                EndClip(
+                    id,
+                    job,
+                    clip,
+                    ImageJobStates.Failed,
+                    ImageJobReasons.NodeLost,
+                    $"node '{node.NodeId}' disappeared during the clip's {piece.Describe()}, which had been sent {piece.Attempts} time(s) "
+                    + $"(Images:Video:Segments:MaxAttempts is {segments.MaxAttempts})");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            EndClip(id, job, clip, ImageJobStates.Cancelled, ImageJobReasons.Cancelled, "the job was cancelled");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Clip job {JobId} failed during its {Piece}", id, piece.Describe());
+            EndClip(id, job, clip, ImageJobStates.Failed, ImageJobReasons.WorkerError, ex.Message);
+        }
+        finally
+        {
+            clip.Stopped(piece);
+            busyNodes.TryRemove(new KeyValuePair<string, Guid>(node.NodeId, id));
+
+            // A cancel that found segments running ends when the last of them has stopped.
+            if (!clip.Ended && !clip.HasRunning && store.Peek(id) is { State: ImageJobStates.Cancelling })
+            {
+                EndClip(id, job, clip, ImageJobStates.Cancelled, ImageJobReasons.Cancelled, "the job was cancelled");
+            }
+
+            Pump();
+        }
+    }
+
+    private void Planned(Guid id, PendingImageJob job, SegmentedClip clip, ToolResult result)
+    {
+        if (!result.Success)
+        {
+            var refused = VideoRenderer.Render(result, job.Request);
+            EndClip(id, job, clip, ImageJobStates.Failed, ImageJobReasons.WorkerError, refused.Error, Failure(refused));
+            return;
+        }
+
+        if (VideoSegmentPlan.TryParse(result.Payload) is not { } plan)
+        {
+            var outcome = new ImageOutcome { Status = 502, Error = "the worker answered a plan this hub cannot follow: segments out of order, with a gap, or short of the clip's end" };
+            EndClip(id, job, clip, ImageJobStates.Failed, ImageJobReasons.WorkerError, outcome.Error, Failure(outcome));
+            return;
+        }
+
+        // The count and the grid. Never the prompt, the clip or its length in anything but frames (rule 7).
+        logger.LogInformation(
+            "Clip job {JobId} ({Model}) planned: {Plan}",
+            id,
+            job.Request.Model,
+            plan.Whole
+                ? $"whole, {plan.Frames} frames"
+                : $"{plan.Segments.Count} segments of up to {plan.Segments.Max(s => s.Frames)} frames over {plan.Frames}, overlap {plan.Overlap}");
+
+        clip.Planned(plan);
+    }
+
+    private void Segmented(Guid id, PendingImageJob job, SegmentedClip clip, SegmentedClip.Piece piece, RoutableNode node, ToolResult result)
+    {
+        var outcome = VideoRenderer.Render(result, job.Request);
+
+        if (outcome.IsError)
+        {
+            EndClip(id, job, clip, ImageJobStates.Failed, ImageJobReasons.WorkerError, outcome.Error, Failure(outcome));
+            return;
+        }
+
+        var part = result.Attachments![0];
+        var joined = clip.Delivered(piece, part, outcome.Units);
+
+        logger.LogInformation(
+            "Clip job {JobId}: segment {Index} of {Count} back from node {NodeId}{Next}",
+            id,
+            piece.Index,
+            clip.SegmentCount,
+            node.NodeId,
+            joined ? "; the join is next" : string.Empty);
+    }
+
+    /// <summary>Ends a clip once, and asks every segment still running to stop — none not yet started is sent (D6).</summary>
+    private void EndClip(Guid id, PendingImageJob job, SegmentedClip clip, string state, string reason, string? error, ImageJobFailure? failure = null)
+    {
+        if (!clip.End())
+        {
+            return;
+        }
+
+        try
+        {
+            job.Cancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        Finish(id, state, reason, error, failure);
+    }
+
     /// <param name="cloud">
     /// Phase 104: the provider that runs this job instead of a node. It holds no node slot and it is never
     /// retried (104 D7). A cloud clip reports progress while it is polled (105 D1); a picture has none.
@@ -327,67 +636,7 @@ public sealed class ImageJobRegistry
                 ? await media!.RunAsync(cloud, toolJob, job.Cancellation.Token, progress)
                 : await DispatchToNodeAsync(node!, toolJob, progress, job.Cancellation.Token);
 
-            // One dispatch path, two renderings (phase-57 D10). The queue, the progress, the cancel,
-            // the retention and the archive are the same for a clip as for a picture; what differs is
-            // the envelope a client reads and the second unit a video meters, and both of those live
-            // in a renderer rather than in a second registry.
-            var outcome = CapabilityKinds.IsVideo(job.Request.Capability)
-                ? VideoRenderer.Render(result, job.Request)
-                : ImageRenderer.Render(result, job.Request, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-
-            logger.LogInformation(
-                "{Capability} job {JobId} ({Model}) on {Target}: {Status}, {Images} image(s), {Units:F1} megapixel-steps",
-                job.Request.Capability,
-                id,
-                job.Request.Model,
-                target,
-                outcome.Status,
-                outcome.ImageCount,
-                outcome.Units);
-
-            if (IsCancellation(result))
-            {
-                Finish(id, ImageJobStates.Cancelled, ImageJobReasons.Cancelled, result.Error);
-                return;
-            }
-
-            if (outcome.IsError)
-            {
-                // The renderer's decision travels with the job, so the synchronous route answers
-                // the 3.14 status — a worker's `invalid_request` is still a 400 and a busy tool is
-                // still a 503 with its Retry-After.
-                Finish(id, ImageJobStates.Failed, ImageJobReasons.WorkerError, outcome.Error, Failure(outcome));
-                return;
-            }
-
-            if (store.TrySucceed(id, outcome.Images, outcome.Units, outcome.Summary))
-            {
-                Count(id, ImageJobStates.Succeeded);
-
-                // Metered exactly where phase 46 meters it — the one place that already decides a
-                // job succeeded — so the number on a dashboard and the number on a bill cannot come
-                // from two definitions of "done".
-                // Metered under the capability that ran it, so an operator can see what the card
-                // actually spent its minutes on. The *unit* is the same either way — megapixel-steps
-                // is a fact about pixels and steps, and an edit's steps are the ones it really ran
-                // (phase-50 D3), not the ones that were asked for.
-                usage.RecordUnits(job.Client, job.Request.Capability, job.Request.Model, outcome.Units, outcome.UnitKind);
-                metrics.RecordToolUnits(job.Request.Capability, job.Request.Model, outcome.Units, outcome.UnitKind);
-
-                // Phase 57's second unit, on the same work rather than instead of it — phase 42's
-                // audio precedent, where a transcription meters seconds and a synthesis characters.
-                // The quota was spent above in megapixel-steps because that is what the card did;
-                // this is the number a human asks for and it cannot be derived from the other one.
-                if (outcome is { SecondaryUnits: > 0, SecondaryUnitKind: { } secondKind })
-                {
-                    usage.RecordUnits(
-                        job.Client, job.Request.Capability, job.Request.Model, outcome.SecondaryUnits.Value, secondKind);
-                    metrics.RecordToolUnits(
-                        job.Request.Capability, job.Request.Model, outcome.SecondaryUnits.Value, secondKind);
-                }
-            }
-
-            Forget(id);
+            Complete(id, job, result, target, units: null);
         }
         catch (NodeDisconnectedException ex) when (node is not null)
         {
@@ -418,6 +667,81 @@ public sealed class ImageJobRegistry
 
             Pump();
         }
+    }
+
+    /// <summary>
+    /// A finished dispatch, rendered, stored and metered — one place for a job on a node, a job at a provider, a clip that
+    /// fitted, and a joined clip (with <paramref name="units"/>, the segments' sum).
+    /// </summary>
+    private void Complete(Guid id, PendingImageJob job, ToolResult result, string target, double? units)
+    {
+        // One dispatch path, two renderings (phase-57 D10). The queue, the progress, the cancel,
+        // the retention and the archive are the same for a clip as for a picture; what differs is
+        // the envelope a client reads and the second unit a video meters, and both of those live
+        // in a renderer rather than in a second registry.
+        var outcome = CapabilityKinds.IsVideo(job.Request.Capability)
+            ? VideoRenderer.Render(result, job.Request)
+            : ImageRenderer.Render(result, job.Request, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        // Phase 190 D5: a joined clip is billed for the segments that came back, not for the join, which denoised nothing.
+        if (units is { } delivered && !outcome.IsError)
+        {
+            outcome = outcome with { Units = delivered };
+        }
+
+        logger.LogInformation(
+            "{Capability} job {JobId} ({Model}) on {Target}: {Status}, {Images} image(s), {Units:F1} megapixel-steps",
+            job.Request.Capability,
+            id,
+            job.Request.Model,
+            target,
+            outcome.Status,
+            outcome.ImageCount,
+            outcome.Units);
+
+        if (IsCancellation(result))
+        {
+            Finish(id, ImageJobStates.Cancelled, ImageJobReasons.Cancelled, result.Error);
+            return;
+        }
+
+        if (outcome.IsError)
+        {
+            // The renderer's decision travels with the job, so the synchronous route answers
+            // the 3.14 status — a worker's `invalid_request` is still a 400 and a busy tool is
+            // still a 503 with its Retry-After.
+            Finish(id, ImageJobStates.Failed, ImageJobReasons.WorkerError, outcome.Error, Failure(outcome));
+            return;
+        }
+
+        if (store.TrySucceed(id, outcome.Images, outcome.Units, outcome.Summary))
+        {
+            Count(id, ImageJobStates.Succeeded);
+
+            // Metered exactly where phase 46 meters it — the one place that already decides a
+            // job succeeded — so the number on a dashboard and the number on a bill cannot come
+            // from two definitions of "done".
+            // Metered under the capability that ran it, so an operator can see what the card
+            // actually spent its minutes on. The *unit* is the same either way — megapixel-steps
+            // is a fact about pixels and steps, and an edit's steps are the ones it really ran
+            // (phase-50 D3), not the ones that were asked for.
+            usage.RecordUnits(job.Client, job.Request.Capability, job.Request.Model, outcome.Units, outcome.UnitKind);
+            metrics.RecordToolUnits(job.Request.Capability, job.Request.Model, outcome.Units, outcome.UnitKind);
+
+            // Phase 57's second unit, on the same work rather than instead of it — phase 42's
+            // audio precedent, where a transcription meters seconds and a synthesis characters.
+            // The quota was spent above in megapixel-steps because that is what the card did;
+            // this is the number a human asks for and it cannot be derived from the other one.
+            if (outcome is { SecondaryUnits: > 0, SecondaryUnitKind: { } secondKind })
+            {
+                usage.RecordUnits(
+                    job.Client, job.Request.Capability, job.Request.Model, outcome.SecondaryUnits.Value, secondKind);
+                metrics.RecordToolUnits(
+                    job.Request.Capability, job.Request.Model, outcome.SecondaryUnits.Value, secondKind);
+            }
+        }
+
+        Forget(id);
     }
 
     /// <summary>
@@ -526,6 +850,9 @@ public sealed class ImageJobRegistry
         CancellationTokenSource Cancellation,
         OrganisationScope? Organisation = null) : IDisposable
     {
+        /// <summary>Phase 190: set when this job is a clip cut into segments.</summary>
+        public SegmentedClip? Clip { get; init; }
+
         private PriorityGate? gate;
         private IDisposable? waiting;
         private string heldAs = PriorityClasses.Normal;
@@ -558,6 +885,7 @@ public sealed class ImageJobRegistry
             if (waiting is not null)
             {
                 waiting.Dispose();
+                waiting = null;
                 gate!.Released(heldAs);
             }
         }

@@ -463,6 +463,14 @@ It crops the clip to the recipe's aspect and scales it to the recipe's size.
 
 The source's sound is kept under the new picture. An extension is silent after the source ends.
 
+### `segmentOverlap` (phase 190)
+
+With `Images:Video:Segments` on the hub, a restyle or an inpaint longer than the recipe's longest offer is cut into
+segments of that offer, each sent to any node with the recipe, and joined on one of them. `segmentOverlap` is how many
+frames two neighbouring segments share; the join crossfades them. Default 8 (half a second at 16 fps). The last segment
+is moved back to end on the clip's last frame, so it may overlap more. Each overlap frame is rendered twice, so a larger
+overlap smooths more seams and costs more card time.
+
 ### An LCM edits without a mask, and runs every step it is given (phase 92)
 
 `lcm-dreamshaper` declares `edit` and `variation`: `AutoPipelineForImage2Image.from_pipe` derives

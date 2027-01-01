@@ -856,3 +856,33 @@ place for a queue position or a class, so a clip's are read from `GET /api/video
 Tests: `MediaQueueTests` (Coordinator, the real router), `ImageJobRetentionTests` (Shared, the line and the depth), `ImageJobTests`
 (Mesh, the header over HTTP). Stopping at the head, one exclusion, no second pump and no classes were each put back in turn; each
 fails at least one.
+
+### Phase 190 (one long clip, many machines: segments a node plans, placed like jobs, joined on one node) — load-bearing
+
+`Images:Video:Segments` (off; `MaxSegments` 24, `MaxAttempts` 2). `SegmentedClip` holds one clip's pieces — the plan, then a segment
+per window, then the join — and `ImageJobRegistry` places each piece like a job: `Line`, `PlacePiece`, `RunPieceAsync`. The worker's
+half (how a clip is cut, a segment's window, the crossfade) is `python/CLAUDE.md`, phase 190.
+
+- **D1 — off, nothing changes; on, a clip that fits is v3.150's job exactly.** Only a restyle or an inpaint without `seconds` is
+  planned. An explicit `seconds` edits the start of a clip, and an extension is a chain (each piece would start from the one before),
+  so neither is cut. A plan that says `whole` sends the caller's payload unchanged, so a short clip pays one probe. **Rejected: a
+  per-request field** — the caller would need the recipe's longest offer, which the hub does not have (46 D6).
+- **D5, load-bearing — a lost node costs its segment, not the clip.** 47 D7 still holds for every other job. A piece whose node
+  disappeared waits again, with a fresh dispatch id, up to `MaxAttempts` sends in all; a worker's refusal ends the clip at once,
+  because it will refuse again. One seed for every segment, fixed at submit (the caller's or one drawn once), so a re-sent segment is
+  the same render. **Metered once**: the megapixel-steps of the segments that came back, summed, and the joined clip's seconds; the
+  join and the plan denoise nothing. A lost attempt's card minutes are the operator's, as a lost unsegmented job's are. **Rejected:
+  retrying the whole clip** — the argument 47 D7 made against retrying is exactly the cost this avoids.
+- **D6 — pieces wait in their clip's place in the line.** `Line` merges the store's queued jobs with the waiting pieces of running
+  clips, by class, then arrival (186 D3's overtaking limit applies). With no clip running it is `ImageJobStore.Queued` unchanged. A
+  higher class starts at the next segment boundary; nothing running is stopped. A cancel asks every running piece's node; a clip
+  cancelled between pieces ends at once. Progress is the segments' steps summed over all of them, and never goes back when one is
+  re-sent. A clip holds **one** admission lease while it uses several nodes (25's limit counts requests, not cards).
+
+**Not done, named:** no solo node (one card would run the segments in turn); no cloud provider takes a piece; the hub holds the
+delivered segments in memory until the join (at most `MaxSegments × Images:MaxResponseBytes`); the seam is a linear crossfade, not a
+model; **no speed figure** — one card here, two nodes over it prove the segments travel, not that they are faster.
+
+Tests: `VideoSegmentTests` (Mesh: two nodes each take a segment, a node taken away mid-segment costs one re-send and the bill still
+says two segments, a cancel stops the running segments and meters nothing, a fitting clip and segments off, the ceiling and a bad
+mask refused by the plan), `VideoSegmentContractTests` (Shared: a plan with a gap or out of order is refused, the payloads).

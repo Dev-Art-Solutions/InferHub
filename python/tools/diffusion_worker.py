@@ -2537,11 +2537,15 @@ def probe_clip(path: str) -> dict[str, Any]:
 VIDEO_PART = "video"
 
 
-def read_clip(path: str, width: int, height: int, fps: float, limit: int | None = None) -> list[Any]:
+def read_clip(path: str, width: int, height: int, fps: float, limit: int | None = None, start: int = 0) -> list[Any]:
     """
     The source's frames at the recipe's trained rate and the clip's size (D3). ffmpeg picks frames by time
     (``fps``), so a 30 fps phone clip is not slowed down, and crops to the aspect before it scales (188 D3's
     centre crop, in the decoder): the frames that reach memory are already the size the model takes.
+
+    ``start`` (phase 190, D3) skips that many frames of the ``fps`` timeline with ``trim`` AFTER ``fps``, so frame N of
+    a segment is frame ``start + N`` of the clip as the plan counted it — never a seek by seconds, which lands on
+    whichever frame the container's index is nearest to.
     """
     import subprocess
 
@@ -2552,7 +2556,8 @@ def read_clip(path: str, width: int, height: int, fps: float, limit: int | None 
     ffmpeg = imageio.plugins.ffmpeg.get_exe()
     command = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-i", path, "-an",
-        "-vf", f"fps={fps:g},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
+        "-vf", f"fps={fps:g},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+        + (f",trim=start_frame={int(start)},setpts=PTS-STARTPTS" if start else ""),
     ]
 
     if limit is not None:
@@ -2718,6 +2723,14 @@ def edit_video(request: Request):
     payload = request.payload or {}
     operation = str(payload.get("operation") or "").lower()
 
+    # Phase 190: the hub's two steps around a segmented clip. Neither is a caller's word: the routes say restyle, inpaint
+    # or extend, and the hub sends these only with Images:Video:Segments on.
+    if operation == PLAN:
+        return plan_clip(request, recipe, payload)
+
+    if operation == JOIN:
+        return join_clip(request, recipe, payload)
+
     if operation not in VIDEO_EDIT_OPERATIONS:
         raise ToolError(
             f"unknown video-edit operation '{operation}'; this tool does {', '.join(VIDEO_EDIT_OPERATIONS)}",
@@ -2767,6 +2780,13 @@ def edit_video(request: Request):
         grey = Image.new("RGB", (width, height), (GREY, GREY, GREY))
         conditioning = frames[-window["context"]:] + [grey] * window["frames"]
         masks = [Image.new("L", (width, height), 0)] * window["context"] + [Image.new("L", (width, height), 255)] * window["frames"]
+    elif payload.get("start_frame") is not None:
+        # Phase 190, D3: one segment of a long clip — the window the plan named, the rest of the clip unread.
+        frames = segment_frames(source_path, width, height, fps, payload)
+        total = edit_duration(recipe, payload, len(frames))
+        frames = frames[:total]
+        conditioning = frames
+        masks = None
     else:
         # Read one frame past the longest offer, so "longer than every offer" is visible without decoding a
         # whole film into memory.
@@ -2777,24 +2797,11 @@ def edit_video(request: Request):
         conditioning = frames
         masks = None
 
-        if operation == INPAINT:
-            picture = input_image(request, "mask", 1)
-
-            if picture is None:
-                raise ToolError("an inpaint needs a 'mask' attachment", ERROR_INVALID_REQUEST)
-
-            if picture.size != (source["width"], source["height"]):
-                # 50 D2: a mask names which pixels, so it is never rescaled to fit a different picture.
-                raise ToolError(
-                    f"the mask is {picture.size[0]}x{picture.size[1]} and the clip is "
-                    f"{source['width']}x{source['height']}; a mask must be the clip's size.",
-                    ERROR_INVALID_REQUEST,
-                )
-
-            selected = fit_mask(to_inpaint_mask(picture, str(payload.get("mask_convention") or MASK_CONVENTION_OPENAI)), width, height)
-            grey = Image.new("RGB", (width, height), (GREY, GREY, GREY))
-            conditioning = [Image.composite(grey, frame, selected) for frame in frames]
-            masks = [selected] * total
+    if operation == INPAINT:
+        selected = fit_mask(read_mask(request, payload, source), width, height)
+        grey = Image.new("RGB", (width, height), (GREY, GREY, GREY))
+        conditioning = [Image.composite(grey, frame, selected) for frame in frames]
+        masks = [selected] * total
 
     seed = payload.get("seed")
     seed = int(seed) if seed is not None else int(torch.seed() % (2 ** 31))
@@ -2853,8 +2860,12 @@ def edit_video(request: Request):
     picture_path = output.path + ".picture.mp4"
 
     try:
-        export_video(out_frames, picture_path, fps)
-        keep_sound(imageio.plugins.ffmpeg.get_exe(), picture_path, source_path, output.path, shortest=operation != EXTEND)
+        if payload.get("start_frame") is not None:
+            # D3: a segment is picture only. The sound is laid once, over the joined clip, never cut with the picture.
+            export_video(out_frames, output.path, fps)
+        else:
+            export_video(out_frames, picture_path, fps)
+            keep_sound(imageio.plugins.ffmpeg.get_exe(), picture_path, source_path, output.path, shortest=operation != EXTEND)
     finally:
         try:
             os.remove(picture_path)
@@ -2900,6 +2911,269 @@ def edit_video(request: Request):
 # The longest source an extension takes: the whole clip comes back re-encoded, so this bounds the memory a
 # request can make this worker hold. 190 cuts longer clips into segments.
 VIDEO_SOURCE_MAX_SECONDS = 60.0
+
+
+def read_mask(request: Request, payload: dict[str, Any], source: dict[str, Any]):
+    """An inpaint's selection, refused before the load when it is missing, another size, or without alpha (189 D4)."""
+    picture = input_image(request, "mask", 1)
+
+    if picture is None:
+        raise ToolError("an inpaint needs a 'mask' attachment", ERROR_INVALID_REQUEST)
+
+    if picture.size != (source["width"], source["height"]):
+        # 50 D2: a mask names which pixels, so it is never rescaled to fit a different picture.
+        raise ToolError(
+            f"the mask is {picture.size[0]}x{picture.size[1]} and the clip is "
+            f"{source['width']}x{source['height']}; a mask must be the clip's size.",
+            ERROR_INVALID_REQUEST,
+        )
+
+    return to_inpaint_mask(picture, str(payload.get("mask_convention") or MASK_CONVENTION_OPENAI))
+
+
+# ---- one long clip, many machines (phase 190) --------------------------------------------------
+
+
+PLAN = "plan"
+JOIN = "join"
+
+# Frames two neighbouring segments share, crossfaded at the join (D4), when a recipe does not say. Half a second at 16 fps:
+# enough for the fade to hide a change of palette, and a tenth of a 5-second segment spent twice.
+SEGMENT_OVERLAP_DEFAULT = 8
+
+# A segment's window may come back up to this many frames short of the plan — the plan counts frames from the container's
+# duration, the decoder from the stream — and is padded with its last frame. More is the plan's mistake and is refused.
+SEGMENT_SHORTFALL = 2
+
+
+def plan_segments(recipe: dict[str, Any], available: int, max_segments: int) -> dict[str, Any]:
+    """
+    How a clip of ``available`` frames is cut (D2): the longest offer each, ``start += frames - overlap``, and the last one
+    moved back to end on the clip's last frame — more overlap, never a short piece. A clip the longest offer covers (with
+    189's half second of slack) is ``whole``: the caller's request runs unchanged.
+    """
+    fps = fps_of(recipe)
+    longest = max(durations_of(recipe), key=lambda pair: pair["frames"])
+    length = longest["frames"]
+    overlap = int(recipe.get("segmentOverlap", SEGMENT_OVERLAP_DEFAULT))
+
+    if available <= length + fps / 2:
+        return {"whole": True, "overlap": 0, "segments": []}
+
+    if not 0 <= overlap < length:
+        raise ToolError(f"'{recipe['id']}' declares segmentOverlap {overlap}; it must be 0–{length - 1}.", ERROR_INVALID_REQUEST)
+
+    starts, start = [], 0
+
+    while start + length < available:
+        starts.append(start)
+        start += length - overlap
+
+    starts.append(available - length)
+
+    if len(starts) > max_segments:
+        raise ToolError(
+            f"the clip is {available / fps:.1f} s: {len(starts)} segments of {longest['seconds']:g} s, and this hub cuts a clip "
+            f"into at most {max_segments} (Images:Video:Segments:MaxSegments).",
+            ERROR_INVALID_REQUEST,
+        )
+
+    return {
+        "whole": False,
+        "overlap": overlap,
+        "segments": [{"start_frame": s, "frames": length, "seconds": longest["seconds"]} for s in starts],
+    }
+
+
+def plan_clip(request: Request, recipe: dict[str, Any], payload: dict[str, Any]):
+    """
+    The hub's first question about a long clip (D2): how it is cut. Probed, never decoded, and no model loaded — and
+    everything a segment would refuse is refused here instead, before a segment is sent anywhere.
+    """
+    edit_operation = str(payload.get("edit_operation") or "").lower()
+
+    if edit_operation not in (RESTYLE, INPAINT):
+        raise ToolError(f"a plan is for a restyle or an inpaint, not '{edit_operation}'", ERROR_INVALID_REQUEST)
+
+    require_operation(recipe, edit_operation)
+
+    if not payload.get("prompt"):
+        raise ToolError("prompt is required", ERROR_INVALID_REQUEST)
+
+    source_path = next((file.path for file in request.files if file.name == VIDEO_PART), None)
+
+    if source_path is None:
+        raise ToolError(f"no '{VIDEO_PART}' attachment arrived", ERROR_INVALID_REQUEST)
+
+    source = probe_clip(source_path)
+    width, height = clip_size(recipe, payload, source)
+    defaults = recipe.get("defaults") or {}
+    guidance = payload.get("guidance")
+    require_guidance(recipe, float(guidance) if guidance is not None else float(defaults.get("guidance", 5.0)))
+    clamped_steps(recipe, payload)
+
+    if edit_operation == INPAINT:
+        read_mask(request, payload, source)
+
+    fps = fps_of(recipe)
+    # Rounded, not floored: 9.0625 s of a 16 fps clip is 145 frames and 9.06 s (the container's two decimals) must not lose
+    # the last one. One frame too many is within a segment's shortfall (SEGMENT_SHORTFALL).
+    available = int(round(source["seconds"] * fps))
+    plan = plan_segments(recipe, available, int(payload.get("max_segments") or 24))
+    plan.update({"fps": fps, "width": width, "height": height, "frames": available})
+
+    log(
+        f"{request.model}: plan, {available} frames at {fps:g} fps -> "
+        + ("whole" if plan["whole"] else f"{len(plan['segments'])} segments, overlap {plan['overlap']}")
+    )
+
+    return {"model": request.model, "warnings": [], "plan": plan}, []
+
+
+def segment_frames(path: str, width: int, height: int, fps: float, payload: dict[str, Any]) -> list[Any]:
+    """A segment's window of the clip (D3), padded by at most ``SEGMENT_SHORTFALL`` frames, or refused."""
+    start = int(payload["start_frame"])
+    wanted = int(payload.get("segment_frames") or 0)
+
+    if start < 0 or wanted <= 0:
+        raise ToolError("a segment needs start_frame >= 0 and segment_frames > 0", ERROR_INVALID_REQUEST)
+
+    frames = read_clip(path, width, height, fps, limit=wanted, start=start)
+
+    if len(frames) < wanted - SEGMENT_SHORTFALL or not frames:
+        raise ToolError(
+            f"the segment from frame {start} needs {wanted} frames and the clip has {len(frames)} after it",
+            ERROR_INVALID_REQUEST,
+        )
+
+    return frames + [frames[-1]] * (wanted - len(frames))
+
+
+def blend_weights(spans: list[tuple[int, int]], covering: list[int], t: int) -> list[float]:
+    """
+    How much of frame ``t`` each covering segment gives (D4): its distance to its own nearest edge, normalised. Where two
+    segments overlap this is the linear crossfade, ``(t - later_start + 1) / (overlap + 1)`` for the later one, so no
+    shared frame is either segment alone; where a short clip's last segment reaches back over two (the plan moved it to
+    end on the clip's last frame), all three are weighed and the picture still changes smoothly.
+    """
+    raw = [float(min(t - spans[i][0] + 1, spans[i][1] - t)) for i in covering]
+    total = sum(raw)
+    return [w / total for w in raw]
+
+
+def crossfade(frames: list[Any], weights: list[float]):
+    """One frame inside an overlap: the covering segments' frames, weighed by ``blend_weights``."""
+    import numpy as np
+
+    blended = sum(w * np.asarray(f, dtype=np.float32) for f, w in zip(frames, weights))
+    return np.clip(np.rint(blended), 0, 255).astype(np.uint8)
+
+
+def match_colour(previous: list[Any], current: list[Any], overlap: tuple[int, int]) -> tuple[Any, Any]:
+    """
+    A per-channel gain and bias that make ``current``'s overlap frames have ``previous``'s mean and spread (D4): measured
+    on the GPU rig, two restyled segments of one clip under one seed and prompt came back in two palettes, warm amber and
+    cold blue, and a crossfade alone turned that into a half-second dissolve between two looks. ``overlap`` is the pair of
+    index ranges, ``(start in previous, start in current)``, and both lists run to the overlap's end. The gain is kept
+    within 0.5–2 so a nearly flat overlap (a fade to black) cannot blow a segment up.
+    """
+    import numpy as np
+
+    first_previous, first_current = overlap
+    count = min(len(previous) - first_previous, len(current) - first_current)
+
+    if count <= 0:
+        return np.ones(3, dtype=np.float32), np.zeros(3, dtype=np.float32)
+
+    a = np.stack([np.asarray(previous[first_previous + i], dtype=np.float32) for i in range(count)]).reshape(-1, 3)
+    b = np.stack([np.asarray(current[first_current + i], dtype=np.float32) for i in range(count)]).reshape(-1, 3)
+    spread_a, spread_b = a.std(axis=0), b.std(axis=0)
+    gain = np.where(spread_b > 1.0, np.clip(spread_a / np.maximum(spread_b, 1e-6), 0.5, 2.0), 1.0).astype(np.float32)
+    bias = (a.mean(axis=0) - gain * b.mean(axis=0)).astype(np.float32)
+    return gain, bias
+
+
+def join_clip(request: Request, recipe: dict[str, Any], payload: dict[str, Any]):
+    """
+    The segments laid on one timeline (D4): a frame one segment covers is that segment's, a frame two cover is their
+    crossfade, and the source's sound is laid over the result. Two segments are held at a time and frames go to the
+    encoder as they are made, so a two-minute clip never sits in memory whole.
+    """
+    import imageio
+    import numpy as np
+
+    width, height = int(payload.get("width") or 0), int(payload.get("height") or 0)
+    fps = float(payload.get("fps") or 0)
+    total = int(payload.get("frames") or 0)
+    windows = payload.get("segments") or []
+
+    if width <= 0 or height <= 0 or fps <= 0 or total <= 0 or not windows:
+        raise ToolError("a join needs width, height, fps, frames and segments", ERROR_INVALID_REQUEST)
+
+    parts = {file.name: file.path for file in request.files}
+    missing = [f"segment-{i}" for i in range(len(windows)) if f"segment-{i}" not in parts]
+
+    if missing or VIDEO_PART not in parts:
+        raise ToolError(f"the join is missing {', '.join(missing or [VIDEO_PART])}", ERROR_INVALID_REQUEST)
+
+    spans = [(int(w["start_frame"]), int(w["start_frame"]) + int(w["frames"])) for w in windows]
+    loaded: dict[int, list[Any]] = {}
+
+    def frame_of(index: int, t: int):
+        if index not in loaded:
+            frames = [np.asarray(frame, dtype=np.uint8) for frame in read_clip(parts[f"segment-{index}"], width, height, fps)]
+
+            if not frames:
+                raise ToolError(f"segment-{index} holds no frames", ERROR_INVALID_REQUEST)
+
+            # The segment before is still held (the walk frees a segment only once the timeline has left it), already
+            # matched to the one before it, so every segment ends up in the first one's colours.
+            if index > 0 and index - 1 in loaded and spans[index][0] < spans[index - 1][1]:
+                gain, bias = match_colour(loaded[index - 1], frames, (spans[index][0] - spans[index - 1][0], 0))
+                frames = [np.clip(np.rint(frame * gain + bias), 0, 255).astype(np.uint8) for frame in frames]
+
+            loaded[index] = frames
+
+        frames = loaded[index]
+        return frames[min(t - spans[index][0], len(frames) - 1)]
+
+    output = request.output("video-0.mp4", "video/mp4")
+    picture_path = output.path + ".picture.mp4"
+    started = time.monotonic()
+
+    try:
+        with imageio.get_writer(picture_path, fps=int(round(fps)), quality=5.0, macro_block_size=16) as writer:
+            for t in range(total):
+                covering = [i for i, (a, b) in enumerate(spans) if a <= t < b] or [len(spans) - 1]
+
+                for done in [i for i in loaded if i < covering[0]]:
+                    del loaded[done]
+
+                if len(covering) == 1:
+                    frame = np.asarray(frame_of(covering[0], t), dtype=np.uint8)
+                else:
+                    frame = crossfade([frame_of(i, t) for i in covering], blend_weights(spans, covering, t))
+
+                writer.append_data(frame)
+                request.raise_if_cancelled()
+
+        keep_sound(imageio.plugins.ffmpeg.get_exe(), picture_path, parts[VIDEO_PART], output.path, shortest=True)
+    finally:
+        try:
+            os.remove(picture_path)
+        except OSError:
+            pass
+
+    seconds = round(total / fps, 4)
+    join_ms = (time.monotonic() - started) * 1000.0
+    log(f"{request.model}: join, {len(spans)} segments into {total} frames at {width}x{height} ({seconds:g}s) in {join_ms / 1000:.1f}s")
+
+    return {
+        "model": request.model,
+        "warnings": [],
+        "videos": [{"width": width, "height": height, "frames": total, "fps": fps, "seconds": seconds, "segments": len(spans)}],
+        "timing": {"joinMs": round(join_ms)},
+    }, [output]
 
 
 # ---- editing (phase 50) ------------------------------------------------------------------------

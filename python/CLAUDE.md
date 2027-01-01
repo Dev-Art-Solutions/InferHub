@@ -951,3 +951,37 @@ does, because the pixels outside the mask are the half that worked.
 > boat changed shape over four new seconds; the scene and the light carried on). "Watercolour" came through as paint:
 > 1.3B restyles palette and texture, not a named medium. The sound was checked as a stream that is present (a 440 Hz
 > tone source, AAC under the new picture), not listened to.
+
+### Phase 190 (one long clip, many machines: the plan, a segment's window, the join)
+
+The hub's half — when a clip is planned, re-sending a segment whose node was lost, the meter — is
+`src/InferHub.Coordinator/Services/CLAUDE.md`, phase 190. `operation: "plan"` and `"join"` arrive only from a hub with
+`Images:Video:Segments` on; no route sends them.
+
+**D2 — The node plans the cut, because only the node has the recipe and the clip's length.** `plan_clip` probes the
+source (no frame decoded, no model loaded) and refuses there whatever a segment would refuse — an unknown operation, a
+guidance the recipe does not take, a mask of another size — so a bad request fails before a segment is sent anywhere.
+`plan_segments`: every segment is the longest offer, `start += frames - overlap`, the last one moved back to end on the
+clip's last frame (more overlap, never a short piece). Up to 189's longest offer plus half a second is `whole`.
+`segmentOverlap` per recipe, default 8 frames (half a second at 16 fps). More than the hub's `max_segments` is refused
+naming both numbers. **Rejected: reading the mp4's duration in C#** — a container parser in the hub for one number, and
+the recipe's frame grid would still be unknown.
+
+**D3 — A segment is the whole source plus `start_frame`, picture only.** `read_clip(start=)` picks frames with `trim`
+after `fps`, so frame N of a segment is frame `start_frame + N` of the timeline the plan counted; a seek by seconds lands
+on whichever frame the container's index is nearest. A window up to two frames short (the plan counts from the
+container's duration, the decoder from the stream) is padded with its last frame; more is refused before the load. No
+sound: it is laid once, over the joined clip, so it is never cut with the picture. **Rejected: a cut step that ships each
+node only its piece** — a cut needs a node and a round trip, and the source is already under `Tools:MaxAttachmentBytes`.
+
+**D4 — The join puts every segment in the first one's colours, then crossfades each overlap.** Found on the GPU rig:
+two restyled segments of one clip, one seed and one prompt, came back in two palettes — warm amber, then cold blue — and
+the crossfade alone made that a half-second dissolve between two looks. `match_colour` gives each segment a per-channel
+gain and bias that match its overlap frames' mean and spread to the segment before it (already matched, so the chain
+ends at segment 0); the gain stays within 0.5–2, and a flat overlap keeps a gain of 1. Then a frame one segment covers is
+that segment's; a frame several cover is their mix, each weighed by its distance to its own nearest edge
+(`blend_weights`). For two that is the linear crossfade, `(t - later_start + 1) / (overlap + 1)`, so no shared frame is
+either segment alone; for a short clip whose last segment reaches back over two, all three are weighed (the first cut
+mixed only the outer two; seen in the rig's plan, 0, 25 and 31 over 64 frames, not in a clip). Two segments are held at a time, frames are piped to the encoder as they
+are made, and `keep_sound` lays the source's sound over the result. No model is loaded. **Rejected: starting each segment
+from the last frames of the one before** — that is an extension, a chain, and the segments would no longer run at once.

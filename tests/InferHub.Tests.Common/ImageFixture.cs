@@ -373,10 +373,73 @@ internal sealed class ImageMesh : IAsyncDisposable
         Client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
     }
 
+    /// <summary>Phase 190: more nodes beside the first, each with its own worker and scratch, by name.</summary>
+    private readonly Dictionary<string, (CoordinatorConnection Node, ProcessToolRuntime Runtime, IDisposable Files)> extra = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Phase 190: a second (third, …) node with the same catalogue, so a clip's segments have somewhere else to go.
+    /// <paramref name="workerArguments"/> replace the first node's, so one node can be slow and the other not.
+    /// </summary>
+    public async Task AddNodeAsync(string name, params string[] workerArguments)
+    {
+        var scratch = new ToolWorkerFixture.TempDirectory("inferhub-image-scratch");
+        var data = new ToolWorkerFixture.TempDirectory("inferhub-image-node");
+        var ownManifests = workerArguments.Length > 0 ? ImageFixture.Manifests(true, workerArguments) : null;
+        var (connection, nodeRuntime) = await StartOneNodeAsync(name, scratch.Path, data.Path, (ownManifests ?? manifests).Path, null);
+        extra[name] = (connection, nodeRuntime, new Disposables(scratch, data, ownManifests));
+
+        for (var i = 0; i < 200 && !Registry.Snapshot(DateTimeOffset.UtcNow).Any(n => n.NodeId == name); i++)
+        {
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>Phase 190: takes one of the added nodes away, as <see cref="StopNodeAsync"/> takes the first.</summary>
+    public async Task StopNodeAsync(string name)
+    {
+        await extra[name].Node.StopAsync(CancellationToken.None);
+
+        for (var i = 0; i < 100 && Registry.Snapshot(DateTimeOffset.UtcNow).Any(n => n.NodeId == name); i++)
+        {
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>The nodes a job's pieces ran on, read from the hub's own log lines — what "many machines" means here.</summary>
+    public IReadOnlyList<string> NodesNamedInLogs(string phrase) =>
+        [.. Logs.Lines.Where(line => line.Contains(phrase, StringComparison.Ordinal))];
+
+    private sealed class Disposables(params IDisposable?[] items) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var item in items)
+            {
+                item?.Dispose();
+            }
+        }
+    }
+
     private async Task StartNodeAsync(long? maxAttachmentBytes)
     {
-        var toolOptions = ToolWorkerFixture.Options(Scratch.Path, "diffusion");
-        toolOptions.ManifestDirectory = manifests.Path;
+        (node, runtime) = await StartOneNodeAsync("image-node", Scratch.Path, nodeData.Path, manifests.Path, maxAttachmentBytes);
+
+        for (var i = 0; i < 200 && !Registry.Snapshot(DateTimeOffset.UtcNow)
+                 .Any(n => (n.Capabilities ?? []).Any(c => c.Kind == "image")); i++)
+        {
+            await Task.Delay(50);
+        }
+    }
+
+    private async Task<(CoordinatorConnection Node, ProcessToolRuntime Runtime)> StartOneNodeAsync(
+        string name,
+        string scratchPath,
+        string dataPath,
+        string manifestPath,
+        long? maxAttachmentBytes)
+    {
+        var toolOptions = ToolWorkerFixture.Options(scratchPath, "diffusion");
+        toolOptions.ManifestDirectory = manifestPath;
 
         if (seamWarnThreshold is { } threshold)
         {
@@ -398,7 +461,7 @@ internal sealed class ImageMesh : IAsyncDisposable
             toolOptions.CancelGraceSeconds = grace;
         }
 
-        runtime = new ProcessToolRuntime(
+        var runtime = new ProcessToolRuntime(
             ToolWorkerFixture.Wrap(toolOptions),
             TimeProvider.System,
             NullLoggerFactory.Instance,
@@ -408,10 +471,10 @@ internal sealed class ImageMesh : IAsyncDisposable
 
         var backend = new NoBackend();
         var replicas = new ReplicaStore(
-            Options.Create(new VectorReplicaOptions { ReplicaDirectory = Path.Combine(nodeData.Path, "replicas") }),
+            Options.Create(new VectorReplicaOptions { ReplicaDirectory = Path.Combine(dataPath, "replicas") }),
             NullLogger<ReplicaStore>.Instance);
 
-        node = new CoordinatorConnection(
+        var node = new CoordinatorConnection(
             Options.Create(new CoordinatorOptions
             {
                 Url = app.Urls.First(),
@@ -419,8 +482,8 @@ internal sealed class ImageMesh : IAsyncDisposable
                 HeartbeatInterval = TimeSpan.FromSeconds(30),
                 ModelRefreshInterval = TimeSpan.FromSeconds(30)
             }),
-            Options.Create(new NodeOptions { Name = "image-node" }),
-            new FixedNodeId("image-node"),
+            Options.Create(new NodeOptions { Name = name }),
+            new FixedNodeId(name),
             backend,
             new InferenceExecutor(backend, replicas, TestProfiles.IdleRetrieval(), NullLogger<InferenceExecutor>.Instance),
             new ModelCommandExecutor(backend, NullLogger<ModelCommandExecutor>.Instance),
@@ -435,12 +498,7 @@ internal sealed class ImageMesh : IAsyncDisposable
             NullLogger<CoordinatorConnection>.Instance);
 
         await node.StartAsync(CancellationToken.None);
-
-        for (var i = 0; i < 200 && !Registry.Snapshot(DateTimeOffset.UtcNow)
-                 .Any(n => (n.Capabilities ?? []).Any(c => c.Kind == "image")); i++)
-        {
-            await Task.Delay(50);
-        }
+        return (node, runtime);
     }
 
     /// <summary>Every per-request scratch directory, deleted in a <c>finally</c>, leaves nothing behind.</summary>
@@ -478,6 +536,21 @@ internal sealed class ImageMesh : IAsyncDisposable
         }
 
         await runtime.StopAsync(CancellationToken.None);
+
+        foreach (var (other, otherRuntime, files) in extra.Values)
+        {
+            try
+            {
+                await other.StopAsync(CancellationToken.None);
+            }
+            catch (Exception)
+            {
+            }
+
+            await otherRuntime.StopAsync(CancellationToken.None);
+            files.Dispose();
+        }
+
         Client.Dispose();
         await app.StopAsync();
         await app.DisposeAsync();

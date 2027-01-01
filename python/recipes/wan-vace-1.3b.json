@@ -25,6 +25,7 @@
     { "seconds": 4, "frames": 64, "context": 17 }
   ],
   "restyleConditioning": 0.5,
+  "segmentOverlap": 8,
   "maxSteps": 50,
   "vramMiB": 15500,
   "vaeTiling": true,

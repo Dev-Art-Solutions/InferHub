@@ -1291,6 +1291,13 @@ async Task HandleVideoEditAsync(string? id, JsonElement payload, JsonElement fra
 
     var operation = payload.ValueKind is JsonValueKind.Object && payload.TryGetProperty("operation", out var op) ? op.GetString() : null;
 
+    // Phase 190: the hub's plan and join around a segmented clip.
+    if (operation is "plan" or "join")
+    {
+        await HandleSegmentStepAsync(id, operation, payload, frame, Attached, Refuse, cancellationToken);
+        return;
+    }
+
     if (operation is not ("restyle" or "inpaint" or "extend"))
     {
         Refuse($"unknown video-edit operation '{operation}'");
@@ -1328,6 +1335,20 @@ async Task HandleVideoEditAsync(string? id, JsonElement payload, JsonElement fra
     var frames = 81;
     int? denoised = null;
 
+    // Phase 190, D3: a segment names its window; the fixture checks the window lies inside the clip, as the real one does.
+    if (Number(payload, "start_frame") is { } startFrame)
+    {
+        var wanted = Number(payload, "segment_frames") ?? 0;
+
+        if (startFrame < 0 || wanted <= 0 || startFrame + wanted > clip.Value.Frames + 2)
+        {
+            Refuse($"the segment from frame {startFrame} needs {wanted} frames and the clip has {clip.Value.Frames - startFrame} after it");
+            return;
+        }
+
+        frames = wanted;
+    }
+
     if (operation == "extend")
     {
         var asked = Decimal(payload, "seconds");
@@ -1353,6 +1374,20 @@ async Task HandleVideoEditAsync(string? id, JsonElement payload, JsonElement fra
 
     for (var step = 1; step <= steps; step++)
     {
+        // Phase 190: --video-step-ms slows an edit too, so a test can take a node away in the middle of a segment.
+        if (arguments.VideoStepMs > 0)
+        {
+            try
+            {
+                await Task.Delay(arguments.VideoStepMs, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Send(new { type = "error", id, code = "cancelled", message = $"cancelled at step {step} of {steps}" });
+                return;
+            }
+        }
+
         Send(new { type = "progress", id, step, totalSteps = steps });
     }
 
@@ -1383,6 +1418,136 @@ async Task HandleVideoEditAsync(string? id, JsonElement payload, JsonElement fra
                     denoisedFrames = denoised
                 }
             }
+        },
+        files = new object[] { new { name = "video-0.mp4", mediaType = "video/mp4", path } }
+    });
+}
+
+// Phase 190. The plan cuts the clip the fixture reads from its own header: 81-frame segments overlapping by 8, the last one
+// moved back to end on the last frame — the real worker's arithmetic, so a test can assert the count. The join checks every
+// segment arrived under its index with the window's length, and answers the clip's length with the source's frames.
+async Task HandleSegmentStepAsync(
+    string? id,
+    string operation,
+    JsonElement payload,
+    JsonElement frame,
+    Func<string, string?> attached,
+    Action<string> refuse,
+    CancellationToken cancellationToken)
+{
+    const int Length = 81;
+    const int Overlap = 8;
+
+    if (operation == "plan")
+    {
+        var clipPath = attached("video");
+        var clip = clipPath is null ? null : Mp4.ReadHeader(await File.ReadAllBytesAsync(clipPath, cancellationToken));
+
+        if (clip is null)
+        {
+            refuse("no 'video' attachment arrived");
+            return;
+        }
+
+        if (payload.TryGetProperty("edit_operation", out var editOp) && editOp.GetString() == "inpaint")
+        {
+            var maskPath = attached("mask");
+            var mask = maskPath is null ? null : Png.ReadHeader(await File.ReadAllBytesAsync(maskPath, cancellationToken));
+
+            if (mask is null || mask.Value.Width != clip.Value.Width || mask.Value.Height != clip.Value.Height)
+            {
+                refuse("a mask must be the clip's size.");
+                return;
+            }
+        }
+
+        var available = clip.Value.Frames;
+        var starts = new List<int>();
+
+        if (available > Length + 8)
+        {
+            for (var start = 0; start + Length < available; start += Length - Overlap)
+            {
+                starts.Add(start);
+            }
+
+            starts.Add(available - Length);
+        }
+
+        var maxSegments = Number(payload, "max_segments") ?? 24;
+
+        if (starts.Count > maxSegments)
+        {
+            refuse($"the clip is {starts.Count} segments and this hub cuts a clip into at most {maxSegments} (Images:Video:Segments:MaxSegments).");
+            return;
+        }
+
+        Send(new
+        {
+            type = "result",
+            id,
+            payload = new
+            {
+                model = frame.TryGetProperty("model", out var m) ? m.GetString() : null,
+                plan = new
+                {
+                    fps = 16.0,
+                    width = 832,
+                    height = 480,
+                    frames = available,
+                    overlap = starts.Count == 0 ? 0 : Overlap,
+                    whole = starts.Count == 0,
+                    segments = starts.Select(start => new { start_frame = start, frames = Length, seconds = 5.0 }).ToArray()
+                }
+            },
+            files = Array.Empty<object>()
+        });
+
+        return;
+    }
+
+    if (!payload.TryGetProperty("segments", out var windows) || windows.ValueKind is not JsonValueKind.Array)
+    {
+        refuse("a join needs width, height, fps, frames and segments");
+        return;
+    }
+
+    var index = 0;
+
+    foreach (var window in windows.EnumerateArray())
+    {
+        var partPath = attached($"segment-{index}");
+        var part = partPath is null ? null : Mp4.ReadHeader(await File.ReadAllBytesAsync(partPath, cancellationToken));
+
+        if (part is null || part.Value.Frames != window.GetProperty("frames").GetInt32())
+        {
+            refuse($"the join is missing segment-{index}");
+            return;
+        }
+
+        index++;
+    }
+
+    if (attached("video") is null)
+    {
+        refuse("the join is missing video");
+        return;
+    }
+
+    var total = Number(payload, "frames") ?? 0;
+    var scratch = frame.GetProperty("scratch").GetString()!;
+    var path = Path.Combine(scratch, "video-0.mp4");
+    await File.WriteAllBytesAsync(path, Mp4.Create(832, 480, total, 16), cancellationToken);
+
+    Send(new
+    {
+        type = "result",
+        id,
+        payload = new
+        {
+            model = frame.TryGetProperty("model", out var model) ? model.GetString() : null,
+            warnings = Array.Empty<string>(),
+            videos = new object[] { new { width = 832, height = 480, frames = total, fps = 16.0, seconds = Math.Round(total / 16.0, 4), segments = index } }
         },
         files = new object[] { new { name = "video-0.mp4", mediaType = "video/mp4", path } }
     });

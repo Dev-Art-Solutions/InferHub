@@ -80,6 +80,11 @@ builder.Services.AddOptions<InferHub.Shared.Images.ImageEdgeOptions>()
 builder.Services.AddSingleton<
     IValidateOptions<InferHub.Shared.Images.ImageEdgeOptions>,
     InferHub.Coordinator.Services.ImageEdgeOptionsValidator>();
+// Phase 190: one long clip on several nodes. Off unless set.
+builder.Services.AddOptions<VideoSegmentOptions>()
+    .Bind(builder.Configuration.GetSection(VideoSegmentOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<VideoSegmentOptions>, VideoSegmentOptionsValidator>();
 builder.Services.AddSingleton<Dispatcher>();
 builder.Services.AddSingleton<IDispatcher>(sp => sp.GetRequiredService<Dispatcher>());
 // Phase 41: the same instance, a second capability. One job registry, one failover path.

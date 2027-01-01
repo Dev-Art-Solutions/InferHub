@@ -10,7 +10,7 @@ namespace InferHub.Tests;
 /// </summary>
 public class VideoEditWorkerTests
 {
-    private const string Prelude = """
+    internal const string Prelude = """
         import importlib.util, os, sys, tempfile, types
 
         os.environ["INFERHUB_IMAGE_RECIPES"] = sys.argv[2]
@@ -201,7 +201,7 @@ public class VideoEditWorkerTests
         assert "shorter than the shortest edit" in error, error
         """);
 
-    private static void Run(string body)
+    internal static void Run(string body)
     {
         var python = PythonNumpyTestGate.Interpreter!;
         var root = RepositoryRoot();
